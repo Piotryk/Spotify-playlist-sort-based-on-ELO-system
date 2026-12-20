@@ -66,6 +66,8 @@ RANKING_EMPTY_TEXT = "Brak utworów na playliście."
 # Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
 NOTICE_LINES = 2
 NOTICE_WRAP_PX = 1200
+# Maks. szerokosc statusu odtwarzania w naglowku: zawsze jedna linia.
+PLAYBACK_STATUS_MAX_PX = 460
 DEFAULT_WINDOW_WIDTH = 1540
 MIN_WINDOW_WIDTH = 1360
 
@@ -625,7 +627,6 @@ class SortApp:
             bg=BASE_BG,
             anchor="e",
             justify="right",
-            wraplength=460,
         )
         self.playback_status_label.pack(side="top", anchor="e")
         self.pause_button = ttk.Button(
@@ -715,7 +716,7 @@ class SortApp:
         publish_row.pack(fill="x", pady=(0, 10))
         self.publish_button = ttk.Button(
             publish_row,
-            text="Zaktualizuj kolejność na Spotify",
+            text="Sortuj i wyślij na Spotify",
             style="PublishIdle.TButton",
             command=self._publish,
         )
@@ -771,7 +772,7 @@ class SortApp:
         reset_row.pack(fill="x", pady=(8, 0))
         self.reset_button = ttk.Button(
             reset_row,
-            text="Reset ocen",
+            text="Reset ratingów…",
             style="Reset.TButton",
             command=self._reset_ratings,
         )
@@ -1204,8 +1205,19 @@ class SortApp:
 
     # -- playback ----------------------------------------------------------
 
+    def _fit_one_line(self, text: str, max_px: int) -> str:
+        """Skraca tekst do jednej linii o szerokosci <= max_px (koniec: `…`)."""
+        return fit_title_lines(
+            text,
+            max_px,
+            self._small_font.measure,
+            max_lines=1,
+            ellipsis="…",
+        )
+
     def _set_playback_status(self, text: str, color: str = MUTED) -> None:
-        self.playback_status_var.set(text)
+        # Status jest zawsze jedna linia, wiec naglowek (i reszta layoutu) nie skacze.
+        self.playback_status_var.set(self._fit_one_line(text, PLAYBACK_STATUS_MAX_PX))
         self.playback_status_label.configure(fg=color)
 
     def _play(self, side: str, position_ms: int) -> None:
@@ -1295,9 +1307,20 @@ class SortApp:
                 self._playback_active = True
                 total_seconds = max(0, int(position_ms)) // 1000
                 position = f"{total_seconds // 60}:{total_seconds % 60:02d}"
-                self._set_playback_status(
-                    f"▶ Gra: {name} (od {position})", ACCENT
+                prefix, suffix = "▶ Gra: ", f" (od {position})"
+                # Skracamy sam tytul (nie koniec komunikatu), zeby "(od m:ss)"
+                # zawsze zostalo widoczne; zapas na kerning przy laczeniu tekstow.
+                measure = self._small_font.measure
+                name_budget = (
+                    PLAYBACK_STATUS_MAX_PX
+                    - measure(prefix)
+                    - measure(suffix)
+                    - 8
                 )
+                short_name = (
+                    self._fit_one_line(name, name_budget) if name_budget > 0 else name
+                )
+                self._set_playback_status(f"{prefix}{short_name}{suffix}", ACCENT)
             elif kind == "play_error":
                 self._playback_active = False
                 self._set_playback_status(f"⚠ {event[1]}", WARN)
@@ -1383,7 +1406,7 @@ class SortApp:
         self.publish_button.configure(
             state=state,
             style=style,
-            text="Zauktualizuj kolejność na Spotify",
+            text="Sortuj i wyślij na Spotify",
         )
 
     def _set_controls_locked(self, locked: bool) -> None:
@@ -1431,8 +1454,8 @@ class SortApp:
         if self._playback_active:
             self._request_pause(silent=True)
         self._set_controls_locked(True)
-        self._set_publish_status("Aktualizowanie: łączenie ze Spotify…", MUTED)
-        self.publish_button.configure(text="Aktualizowanie…")
+        self._set_publish_status("Publikowanie: łączenie ze Spotify…", MUTED)
+        self.publish_button.configure(text="Publikowanie…")
         worker = threading.Thread(target=self._publish_worker, daemon=True)
         worker.start()
 
@@ -1461,16 +1484,16 @@ class SortApp:
                 _, done, total = event
                 if total > 0:
                     self._set_publish_status(
-                        f"Aktualizowanie: przesunięto {done}/{total} pozycji…", MUTED
+                        f"Publikowanie: przesunięto {done}/{total} pozycji…", MUTED
                     )
                     self.publish_button.configure(
-                        text=f"Aktualizowanie… {done}/{total}"
+                        text=f"Publikowanie… {done}/{total}"
                     )
                 else:
                     self._set_publish_status(
-                        "Aktualizowanie: kolejność już aktualna — weryfikuję…", MUTED
+                        "Publikowanie: kolejność już aktualna — weryfikuję…", MUTED
                     )
-                    self.publish_button.configure(text="Aktualizowanie…")
+                    self.publish_button.configure(text="Publikowanie…")
             elif kind == "done":
                 self._finish_publish(result=event[1], error_message=None)
             elif kind == "error":
@@ -1676,7 +1699,7 @@ class SortApp:
     def _on_close(self) -> None:
         if self._publishing:
             self._set_publish_status(
-                "Aktualizowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
+                "Publikowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
                 WARN,
             )
             return
