@@ -1,41 +1,40 @@
-WORK IN PROGRESS
-Yes, it was vibecoded.
+# SpotifySort ELO
 
-# Spotify playlist sort based on ELO system
-
-Aplikacja w Pythonie do sortowania playlist Spotify na podstawie porównań parami i ratingów ELO.
+Sortuj playlistę Spotify, porównując po dwa utwory. Aplikacja zapisuje wyniki ELO lokalnie i może opublikować uzyskaną kolejność z powrotem na Spotify.
 
 ## Wymagania
 
-- Windows z zainstalowanym Pythonem (3.11.2).
-- Konto Spotify Premium do odtwarzania z poziomu aplikacji (porównywanie i system ELO działają bez Premium).
-- Otwarta aplikacja Spotify na telefonie lub komputerze (wymagana do korzystania z funkcji odtwarzania).
-- Skonfigurowane Spotify API (`SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET`, `SPOTIPY_CLIENT_URL`) – [Spotify Developer Dashboard](https://developer.spotify.com/dashboard). Dane należy ustawić w pliku `.env`.
-
-## Konfiguracja
-
-1. Skopiuj `.env.example` do `.env` (lub uzupełnij istniejący plik) i wpisz wartości `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET` oraz `SPOTIPY_CLIENT_URL`.
-2. `SCOPE_MASTER` w pliku `.env` musi zawierać:
-   `playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-read-playback-state user-modify-playback-state`.
-3. Playlista (ID ze Spotify) jest ustawiona w pliku `config.py` (`PLAYLIST_ID`).
+- Windows i Python 3.11.
+- Konto Spotify Premium oraz aktywne urządzenie Spotify — tylko do odtwarzania; porównywanie i ranking działają bez Premium.
+- Aplikacja Spotify w Spotify Developer Dashboard oraz dane API w pliku `.env`.
 
 ## Uruchomienie
 
-Otwórz PowerShell w folderze projektu i wykonaj:
+Uzupełnij `.env` wartościami `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET` i `SPOTIPY_CLIENT_URL`. Zakres `SCOPE_MASTER` powinien zawierać uprawnienia do odczytu playlist, ich modyfikacji i playbacku. Przy pierwszym uruchomieniu zaloguj się w przeglądarce.
+
+W PowerShell, w katalogu projektu:
 
 ```powershell
-python -m pip install -r requirements.txt
-python main.py
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe main.py
 ```
 
-Przy pierwszym uruchomieniu Spotify otworzy przeglądarkę w celu autoryzacji. Następnie aplikacja pobierze playlistę i otworzy okno porównywania.
+Obecnie ID playlisty ustawia się w `config.py` (`PLAYLIST_ID`).
 
-- Wybierasz utwór za pomocą przycisku lub strzałek `←` / `→`.
-- Po każdym wyborze ratingi ELO są aktualizowane w panelu po lewej stronie.
-- Pasek postępu pokazuje, ile utworów osiągnęło już minimalną liczbę gier (domyślnie 5).
-- Po osiągnięciu wymaganego progu pojawia się status „Gotowe do sortowania” – nadal można kontynuować porównywanie.
-- Ponowne uruchomienie aplikacji wznawia sesję. Nowe utwory na playliście otrzymują 1500 ELO i 0 gier, a usunięte zostają dezaktywowane z zachowaniem historii.
-- Na każdej karcie znajdują się przyciski **„▶ Od 0:00”** i **„▶ Od 1:00”**. W nagłówku okna dostępne są wspólny przycisk **„⏸ Pauza”** oraz status odtwarzania.
-- Odtwarzanie startuje w kontekście playlisty (`context_uri=spotify:playlist:<id>`, `offset={"uri": ...}`, `position_ms`), dzięki czemu po zakończeniu utworu odtwarzany jest kolejny utwór z playlisty.
-- Przycisk **„Zaktualizuj kolejność na Spotify”** znajduje się pod paskiem postępu. Po osiągnięciu wymaganego progu zostaje wyróżniony kolorem, ale nadal można oceniać kolejne utwory. Użycie przycisku aktualizuje kolejność utworów na playliście Spotify.
-- Docelowa kolejność: utwory od najwyższego ratingu ELO, a w przypadku remisu – według liczby zwycięstw, a następnie pierwotnej pozycji na playliście. Duplikaty tego samego utworu trafiają na koniec playlisty.
+## Jak działa
+
+1. Wybierz lepszy utwór z pary przyciskiem albo klawiszem `←` / `→`; jeśli to remis, użyj przycisku **Remis** pod „VS”.
+2. Obserwuj ranking ELO, ostatni wybór i postęp w panelu po lewej. Sesja zapisuje się lokalnie i wznawia po ponownym uruchomieniu.
+3. Gdy zechcesz, wybierz **Sortuj i wyślij na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie.
+
+Możesz odtwarzać utwory od początku lub od 1:00, pauzować je i zresetować ratingi. Checkbox **Auto-pauza** obok przycisku pauzy domyślnie zatrzymuje playback po głosie lub remisie; po odznaczeniu odtwarzanie trwa dalej, a wybór jest zapamiętywany lokalnie.
+
+Skróty: `←` / `→` — wybór utworu; `↓` — remis; `Spacja` — pauza; `Shift` + `←` / `→` — odtwarzanie od początku; `Ctrl` + `←` / `→` — odtwarzanie od 1:00.
+
+Ranking uwzględnia duplikaty oraz pozycje lokalne Spotify; playback lokalnych pozycji zależy od sposobu, w jaki Spotify je udostępnia.
+
+## Testy i szczegóły
+
+Testy lokalne: `.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+
+Szczegóły działania i aktualny plan rozbudowy znajdują się w [`README - plan.md`](README%20-%20plan.md) oraz [`PLAN.md`](PLAN.md). Pozostałe funkcje z backlogu są planowane — nie są jeszcze zaimplementowane.

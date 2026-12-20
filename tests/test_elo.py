@@ -45,6 +45,23 @@ class EloTest(unittest.TestCase):
         self.assertEqual(update.score_a, 0.0)
         self.assertEqual(update.score_b, 1.0)
 
+    def test_update_draw_moves_both_ratings_toward_each_other(self):
+        update = update_ratings(1600, 0, 1400, 0, winner_is_a=None, config=self.config)
+
+        self.assertEqual(update.score_a, 0.5)
+        self.assertEqual(update.score_b, 0.5)
+        self.assertLess(update.rating_a, 1600.0)
+        self.assertGreater(update.rating_b, 1400.0)
+        self.assertAlmostEqual(update.rating_a + update.rating_b, 3000.0)
+
+    def test_draw_uses_each_player_k_factor(self):
+        update = update_ratings(1600, 0, 1400, 35, winner_is_a=None, config=self.config)
+
+        self.assertEqual(update.k_a, 40.0)
+        self.assertEqual(update.k_b, 10.0)
+        self.assertAlmostEqual(update.rating_a - 1600, 40.0 * (0.5 - update.expected_a))
+        self.assertAlmostEqual(update.rating_b - 1400, 10.0 * (0.5 - update.expected_b))
+
     def test_zero_sum_with_equal_k(self):
         update = update_ratings(1620.0, 3, 1380.0, 3, winner_is_a=True, config=self.config)
         self.assertAlmostEqual(

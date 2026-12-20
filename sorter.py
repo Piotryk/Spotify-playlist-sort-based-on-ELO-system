@@ -26,14 +26,15 @@ class Progress:
 class VoteResult:
     comparison_id: int
     winner_side: str
-    winner_key: str
-    loser_key: str
-    winner_name: str
-    loser_name: str
-    winner_rating_before: float
-    winner_rating_after: float
-    loser_rating_before: float
-    loser_rating_after: float
+    winner_key: Optional[str]
+    loser_key: Optional[str]
+    winner_name: Optional[str]
+    loser_name: Optional[str]
+    winner_rating_before: Optional[float]
+    winner_rating_after: Optional[float]
+    loser_rating_before: Optional[float]
+    loser_rating_after: Optional[float]
+    is_draw: bool
     left: Optional[Rating]
     right: Optional[Rating]
     progress: Progress
@@ -136,14 +137,14 @@ class SortSession:
         self.right = by_key[pair[1]]
 
     def record_vote(self, winner_side: str) -> VoteResult:
-        """Zapisuje glos ('left'/'right'), aktualizuje ELO i wybiera nastepna pare."""
+        """Zapisuje wynik ('left'/'right'/'draw'), aktualizuje ELO i wybiera pare."""
         if self.left is None or self.right is None:
             raise RuntimeError("Brak pary do porownania (playlista ma mniej niz 2 aktywne utwory)")
-        if winner_side not in ("left", "right"):
-            raise ValueError("winner_side musi byc 'left' albo 'right'")
+        if winner_side not in ("left", "right", "draw"):
+            raise ValueError("winner_side musi byc 'left', 'right' albo 'draw'")
 
         left_before, right_before = self.left, self.right
-        winner_is_a = winner_side == "left"
+        winner_is_a = None if winner_side == "draw" else winner_side == "left"
         update = update_ratings(
             left_before.rating,
             left_before.games,
@@ -152,8 +153,12 @@ class SortSession:
             winner_is_a=winner_is_a,
             config=self.elo_config,
         )
-        winner_key = left_before.track_key if winner_is_a else right_before.track_key
-        loser_key = right_before.track_key if winner_is_a else left_before.track_key
+        winner_key = (
+            left_before.track_key if winner_is_a else right_before.track_key
+        ) if winner_is_a is not None else None
+        loser_key = (
+            right_before.track_key if winner_is_a else left_before.track_key
+        ) if winner_is_a is not None else None
         comparison_id = self.repo.record_vote(
             self.playlist_id,
             left_before.track_key,
@@ -171,7 +176,10 @@ class SortSession:
         played_pair = normalize_pair(left_before.track_key, right_before.track_key)
         self._advance_pair(exclude_pair=played_pair)
 
-        if winner_is_a:
+        if winner_is_a is None:
+            winner_name = loser_name = None
+            winner_before = winner_after = loser_before = loser_after = None
+        elif winner_is_a:
             winner_name = left_before.name
             loser_name = right_before.name
             winner_before, winner_after = left_before.rating, update.rating_a
@@ -193,6 +201,7 @@ class SortSession:
             winner_rating_after=winner_after,
             loser_rating_before=loser_before,
             loser_rating_after=loser_after,
+            is_draw=winner_is_a is None,
             left=self.left,
             right=self.right,
             progress=self.progress,

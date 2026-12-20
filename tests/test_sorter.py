@@ -112,6 +112,27 @@ class SorterTest(unittest.TestCase):
         self.assertEqual(stored[other_key].losses, 1)
         self.assertEqual(self.repo.get_comparison_count(self.playlist), 1)
 
+    def test_draw_updates_current_pair_and_progress(self):
+        self.sync(["A", "B", "C", "D", "E"])
+        session = self.make_session()
+        left, right = session.left, session.right
+        played = {left.track_key, right.track_key}
+
+        result = session.record_vote("draw")
+
+        self.assertTrue(result.is_draw)
+        self.assertEqual(result.winner_side, "draw")
+        self.assertIsNone(result.winner_key)
+        self.assertIsNone(result.loser_key)
+        self.assertEqual(result.progress.votes, 1)
+        self.assertAlmostEqual(result.progress.percent, 8.0)
+        stored = {t.track_key: t for t in self.repo.get_active_tracks(self.playlist)}
+        self.assertEqual((stored[left.track_key].games, stored[left.track_key].wins, stored[left.track_key].losses), (1, 0, 0))
+        self.assertEqual((stored[right.track_key].games, stored[right.track_key].wins, stored[right.track_key].losses), (1, 0, 0))
+        self.assertNotEqual(
+            {result.left.track_key, result.right.track_key}, played
+        )
+
     def test_runs_to_ready_then_allows_more_and_resumes(self):
         self.sync(["A", "B", "C", "D", "E"])
         session = self.make_session(seed=1)
