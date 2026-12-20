@@ -174,6 +174,94 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(row["created_at"], "2026-01-01T00:00:00+00:00")
         self.assertEqual(self.repo.get_comparison_count(self.playlist), 1)
 
+    def test_record_draw_updates_ratings_games_and_comparison_row(self):
+        from elo import EloConfig, update_ratings
+
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B")])
+        self.repo.conn.execute(
+            "UPDATE ratings SET rating = 1600 WHERE playlist_id = ? AND track_key = 'A'",
+            (self.playlist,),
+        )
+        self.repo.conn.execute(
+            "UPDATE ratings SET rating = 1400 WHERE playlist_id = ? AND track_key = 'B'",
+            (self.playlist,),
+        )
+        update = update_ratings(1600, 0, 1400, 0, None, EloConfig())
+
+        comparison_id = self.repo.record_vote(
+            self.playlist, "A", "B", None, 1600, 1400, update
+        )
+
+        a = self.repo.get_track_rating(self.playlist, "A")
+        b = self.repo.get_track_rating(self.playlist, "B")
+        self.assertLess(a.rating, 1600.0)
+        self.assertGreater(b.rating, 1400.0)
+        self.assertEqual((a.games, a.wins, a.losses), (1, 0, 0))
+        self.assertEqual((b.games, b.wins, b.losses), (1, 0, 0))
+        row = self.repo.conn.execute(
+            "SELECT winner_key, rating_a_after, rating_b_after FROM comparisons WHERE id = ?",
+            (comparison_id,),
+        ).fetchone()
+        self.assertIsNone(row["winner_key"])
+        self.assertAlmostEqual(row["rating_a_after"], a.rating)
+        self.assertAlmostEqual(row["rating_b_after"], b.rating)
+
+    def test_existing_comparison_table_is_migrated_for_draws(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from repository import Repository
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "legacy.db"
+            connection = sqlite3.connect(db_path)
+            connection.execute(
+                """
+                CREATE TABLE comparisons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id TEXT NOT NULL,
+                    track_a_key TEXT NOT NULL,
+                    track_b_key TEXT NOT NULL,
+                    pair_key TEXT NOT NULL,
+                    winner_key TEXT NOT NULL,
+                    rating_a_before REAL NOT NULL,
+                    rating_b_before REAL NOT NULL,
+                    rating_a_after REAL NOT NULL,
+                    rating_b_after REAL NOT NULL,
+                    k_a REAL NOT NULL,
+                    k_b REAL NOT NULL,
+                    expected_a REAL NOT NULL,
+                    expected_b REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO comparisons VALUES
+                    (1, 'PL1', 'A', 'B', 'A\\tB', 'A', 1500, 1500, 1520, 1480,
+                     40, 40, 0.5, 0.5, '2026-01-01T00:00:00+00:00')
+                """
+            )
+            connection.commit()
+            connection.close()
+
+            migrated = Repository(db_path)
+            try:
+                row = migrated.conn.execute("SELECT * FROM comparisons").fetchone()
+                winner_column = next(
+                    column
+                    for column in migrated.conn.execute("PRAGMA table_info(comparisons)")
+                    if column["name"] == "winner_key"
+                )
+
+                self.assertEqual(row["winner_key"], "A")
+                self.assertEqual(row["rating_a_after"], 1520.0)
+                self.assertEqual(migrated.get_comparison_count("PL1"), 1)
+                self.assertEqual(winner_column["notnull"], 0)
+            finally:
+                migrated.close()
+
     def test_record_vote_validates_inputs(self):
         from elo import EloConfig, update_ratings
 

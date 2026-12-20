@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS comparisons (
     track_a_key TEXT NOT NULL,
     track_b_key TEXT NOT NULL,
     pair_key TEXT NOT NULL,
-    winner_key TEXT NOT NULL,
+    winner_key TEXT,
     rating_a_before REAL NOT NULL,
     rating_b_before REAL NOT NULL,
     rating_a_after REAL NOT NULL,
@@ -152,6 +152,62 @@ class Repository:
         self.conn.execute("PRAGMA foreign_keys = ON")
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
+        self._migrate_comparisons_for_draws()
+
+    def _migrate_comparisons_for_draws(self) -> None:
+        winner_column = next(
+            row
+            for row in self.conn.execute("PRAGMA table_info(comparisons)")
+            if row["name"] == "winner_key"
+        )
+        if not winner_column["notnull"]:
+            return
+
+        with self.conn:
+            self.conn.execute(
+                """
+                CREATE TABLE comparisons_draw_migration (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id TEXT NOT NULL,
+                    track_a_key TEXT NOT NULL,
+                    track_b_key TEXT NOT NULL,
+                    pair_key TEXT NOT NULL,
+                    winner_key TEXT,
+                    rating_a_before REAL NOT NULL,
+                    rating_b_before REAL NOT NULL,
+                    rating_a_after REAL NOT NULL,
+                    rating_b_after REAL NOT NULL,
+                    k_a REAL NOT NULL,
+                    k_b REAL NOT NULL,
+                    expected_a REAL NOT NULL,
+                    expected_b REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            self.conn.execute(
+                """
+                INSERT INTO comparisons_draw_migration (
+                    id, playlist_id, track_a_key, track_b_key, pair_key, winner_key,
+                    rating_a_before, rating_b_before, rating_a_after, rating_b_after,
+                    k_a, k_b, expected_a, expected_b, created_at
+                )
+                SELECT id, playlist_id, track_a_key, track_b_key, pair_key, winner_key,
+                       rating_a_before, rating_b_before, rating_a_after, rating_b_after,
+                       k_a, k_b, expected_a, expected_b, created_at
+                FROM comparisons
+                """
+            )
+            self.conn.execute("DROP TABLE comparisons")
+            self.conn.execute(
+                "ALTER TABLE comparisons_draw_migration RENAME TO comparisons"
+            )
+            self.conn.execute(
+                "CREATE INDEX idx_comparisons_pair ON comparisons (playlist_id, pair_key)"
+            )
+            self.conn.execute(
+                "CREATE INDEX idx_comparisons_created ON comparisons (playlist_id, created_at)"
+            )
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -417,7 +473,7 @@ class Repository:
         playlist_id: str,
         track_a_key: str,
         track_b_key: str,
-        winner_key: str,
+        winner_key: Optional[str],
         rating_a_before: float,
         rating_b_before: float,
         update: EloUpdate,
@@ -426,11 +482,13 @@ class Repository:
         """Zapisuje pojedynek i aktualizuje ratingi obu utworow w jednej transakcji."""
         if track_a_key == track_b_key:
             raise ValueError("Nie mozna porownac utworu z samym soba")
-        if winner_key not in (track_a_key, track_b_key):
+        if winner_key is not None and winner_key not in (track_a_key, track_b_key):
             raise ValueError("winner_key musi byc jednym z porownywanych utworow")
         now = now or utc_now_iso()
-        a_won = 1 if winner_key == track_a_key else 0
-        b_won = 1 - a_won
+        a_won = int(winner_key == track_a_key) if winner_key is not None else 0
+        b_won = int(winner_key == track_b_key) if winner_key is not None else 0
+        a_lost = int(winner_key == track_b_key) if winner_key is not None else 0
+        b_lost = int(winner_key == track_a_key) if winner_key is not None else 0
 
         with self.conn:
             cur = self.conn.execute(
@@ -439,7 +497,7 @@ class Repository:
                 SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?
                 WHERE playlist_id = ? AND track_key = ?
                 """,
-                (float(update.rating_a), a_won, 1 - a_won, playlist_id, track_a_key),
+                (float(update.rating_a), a_won, a_lost, playlist_id, track_a_key),
             )
             if cur.rowcount != 1:
                 raise KeyError(f"Brak utworu w ratings: {track_a_key}")
@@ -450,7 +508,7 @@ class Repository:
                 SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?
                 WHERE playlist_id = ? AND track_key = ?
                 """,
-                (float(update.rating_b), b_won, 1 - b_won, playlist_id, track_b_key),
+                (float(update.rating_b), b_won, b_lost, playlist_id, track_b_key),
             )
             if cur.rowcount != 1:
                 raise KeyError(f"Brak utworu w ratings: {track_b_key}")

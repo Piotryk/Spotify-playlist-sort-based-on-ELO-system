@@ -66,6 +66,8 @@ RANKING_EMPTY_TEXT = "Brak utworów na playliście."
 # Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
 NOTICE_LINES = 2
 NOTICE_WRAP_PX = 1200
+# Maks. szerokosc statusu odtwarzania w naglowku: zawsze jedna linia.
+PLAYBACK_STATUS_MAX_PX = 460
 DEFAULT_WINDOW_WIDTH = 1540
 MIN_WINDOW_WIDTH = 1360
 
@@ -290,6 +292,9 @@ class SortApp:
         self.publisher = publisher
         self.img_size = int(img_size)
         self.backup_dir = backup_dir
+        self.auto_pause_var = tk.BooleanVar(
+            master=self.root, value=self._load_auto_pause_preference()
+        )
 
         self.cards: Dict[str, dict] = {}
         self._card_images: Dict[str, ImageTk.PhotoImage] = {}
@@ -354,7 +359,7 @@ class SortApp:
     # -- okno i styl -------------------------------------------------------
 
     def _setup_window(self) -> None:
-        self.root.title(f"SpotifySort ELO — {self.playlist_name}")
+        self.root.title(f"Spotify Sorter ELO — {self.playlist_name}")
         self.root.configure(bg=BASE_BG)
         width, height = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)
@@ -406,6 +411,24 @@ class SortApp:
         )
         style.map(
             "Play.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
+            "Draw.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(10, 5),
+            background="#2b2b2b",
+            foreground=TEXT,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "Draw.TButton",
             background=[
                 ("disabled", "#232323"),
                 ("pressed", "#3d3d3d"),
@@ -553,6 +576,7 @@ class SortApp:
         )
         meta.grid(row=3, column=0, pady=(0, 10))
 
+        key_hint = "←" if side == "left" else "→"
         button = ttk.Button(
             inner,
             text="Wybieram",
@@ -566,7 +590,7 @@ class SortApp:
 
         play0 = ttk.Button(
             play_row,
-            text="▶  Od 0:00",
+            text=f"▶  Od 0:00 (Shift+{key_hint})",
             style="Play.TButton",
             command=lambda: self._play(side, 0),
         )
@@ -574,7 +598,7 @@ class SortApp:
 
         play1 = ttk.Button(
             play_row,
-            text="▶  Od 1:00",
+            text=f"▶  Od 1:00 (Ctrl+{key_hint})",
             style="Play.TButton",
             command=lambda: self._play(side, 60000),
         )
@@ -625,16 +649,33 @@ class SortApp:
             bg=BASE_BG,
             anchor="e",
             justify="right",
-            wraplength=460,
         )
         self.playback_status_label.pack(side="top", anchor="e")
+        pause_controls = tk.Frame(header_right, bg=BASE_BG)
+        pause_controls.pack(side="top", anchor="e", pady=(4, 0))
+        self.auto_pause_checkbox = tk.Checkbutton(
+            pause_controls,
+            text="Auto-pauza",
+            variable=self.auto_pause_var,
+            command=self._save_auto_pause_preference,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=BASE_BG,
+            activeforeground=TEXT,
+            activebackground=BASE_BG,
+            selectcolor="#2b2b2b",
+            highlightthickness=0,
+            bd=0,
+            padx=4,
+        )
+        self.auto_pause_checkbox.pack(side="left", padx=(0, 6))
         self.pause_button = ttk.Button(
-            header_right,
+            pause_controls,
             text="⏸  Pauza",
             style="Pause.TButton",
             command=self._pause,
         )
-        self.pause_button.pack(side="top", anchor="e", pady=(4, 0))
+        self.pause_button.pack(side="left")
 
         body = tk.Frame(self.root, bg=BASE_BG)
         body.pack(side="top", fill="both", expand=True)
@@ -666,9 +707,16 @@ class SortApp:
 
         self.cards["left"] = self._make_card(comparison, "left")
         self.cards["left"]["frame"].grid(row=0, column=0, sticky="nsew")
-        tk.Label(comparison, text="VS", font=FONT_VS, fg=MUTED, bg=BASE_BG).grid(
-            row=0, column=1, padx=16
+        versus = tk.Frame(comparison, bg=BASE_BG)
+        versus.grid(row=0, column=1, padx=16)
+        tk.Label(versus, text="VS", font=FONT_VS, fg=MUTED, bg=BASE_BG).pack()
+        self.draw_button = ttk.Button(
+            versus,
+            text="Remis (↓)",
+            style="Draw.TButton",
+            command=lambda: self._vote("draw"),
         )
+        self.draw_button.pack(pady=(12, 0))
         self.cards["right"] = self._make_card(comparison, "right")
         self.cards["right"]["frame"].grid(row=0, column=2, sticky="nsew")
 
@@ -715,7 +763,7 @@ class SortApp:
         publish_row.pack(fill="x", pady=(0, 10))
         self.publish_button = ttk.Button(
             publish_row,
-            text="Zaktualizuj kolejność na Spotify",
+            text="Aktualizuj na Spotify",
             style="PublishIdle.TButton",
             command=self._publish,
         )
@@ -771,7 +819,7 @@ class SortApp:
         reset_row.pack(fill="x", pady=(8, 0))
         self.reset_button = ttk.Button(
             reset_row,
-            text="Reset ocen",
+            text="Reset ratingów…",
             style="Reset.TButton",
             command=self._reset_ratings,
         )
@@ -1062,8 +1110,39 @@ class SortApp:
 
     def _bind_events(self) -> None:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.bind("<Left>", lambda _event: self._vote("left"))
-        self.root.bind("<Right>", lambda _event: self._vote("right"))
+        self.root.bind(
+            "<Left>", lambda _event: self._run_shortcut(self._vote, "left")
+        )
+        self.root.bind(
+            "<Right>", lambda _event: self._run_shortcut(self._vote, "right")
+        )
+        self.root.bind(
+            "<Down>", lambda _event: self._run_shortcut(self._vote, "draw")
+        )
+        self.root.bind(
+            "<space>", lambda _event: self._run_shortcut(self._pause)
+        )
+        self.root.bind(
+            "<Shift-Left>",
+            lambda _event: self._run_shortcut(self._play, "left", 0),
+        )
+        self.root.bind(
+            "<Control-Left>",
+            lambda _event: self._run_shortcut(self._play, "left", 60000),
+        )
+        self.root.bind(
+            "<Shift-Right>",
+            lambda _event: self._run_shortcut(self._play, "right", 0),
+        )
+        self.root.bind(
+            "<Control-Right>",
+            lambda _event: self._run_shortcut(self._play, "right", 60000),
+        )
+
+    @staticmethod
+    def _run_shortcut(action, *args) -> str:
+        action(*args)
+        return "break"
 
     # -- okładki -----------------------------------------------------------
 
@@ -1204,8 +1283,19 @@ class SortApp:
 
     # -- playback ----------------------------------------------------------
 
+    def _fit_one_line(self, text: str, max_px: int) -> str:
+        """Skraca tekst do jednej linii o szerokosci <= max_px (koniec: `…`)."""
+        return fit_title_lines(
+            text,
+            max_px,
+            self._small_font.measure,
+            max_lines=1,
+            ellipsis="…",
+        )
+
     def _set_playback_status(self, text: str, color: str = MUTED) -> None:
-        self.playback_status_var.set(text)
+        # Status jest zawsze jedna linia, wiec naglowek (i reszta layoutu) nie skacze.
+        self.playback_status_var.set(self._fit_one_line(text, PLAYBACK_STATUS_MAX_PX))
         self.playback_status_label.configure(fg=color)
 
     def _play(self, side: str, position_ms: int) -> None:
@@ -1218,6 +1308,8 @@ class SortApp:
             return
         track = self.session.left if side == "left" else self.session.right
         if track is None:
+            return
+        if position_ms >= 60000 and 0 < track.duration_ms < 75000:
             return
         if track.is_local or not track.uri:
             self._set_playback_status(
@@ -1235,6 +1327,14 @@ class SortApp:
             daemon=True,
         )
         worker.start()
+
+    def _load_auto_pause_preference(self) -> bool:
+        value = self.session.repo.get_setting("auto_pause_after_vote", "1")
+        return value != "0"
+
+    def _save_auto_pause_preference(self) -> None:
+        value = "1" if self.auto_pause_var.get() else "0"
+        self.session.repo.set_setting("auto_pause_after_vote", value)
 
     def _play_worker(self, name: str, uri: str, position_ms: int) -> None:
         try:
@@ -1295,9 +1395,20 @@ class SortApp:
                 self._playback_active = True
                 total_seconds = max(0, int(position_ms)) // 1000
                 position = f"{total_seconds // 60}:{total_seconds % 60:02d}"
-                self._set_playback_status(
-                    f"▶ Gra: {name} (od {position})", ACCENT
+                prefix, suffix = "▶ Gra: ", f" (od {position})"
+                # Skracamy sam tytul (nie koniec komunikatu), zeby "(od m:ss)"
+                # zawsze zostalo widoczne; zapas na kerning przy laczeniu tekstow.
+                measure = self._small_font.measure
+                name_budget = (
+                    PLAYBACK_STATUS_MAX_PX
+                    - measure(prefix)
+                    - measure(suffix)
+                    - 8
                 )
+                short_name = (
+                    self._fit_one_line(name, name_budget) if name_budget > 0 else name
+                )
+                self._set_playback_status(f"{prefix}{short_name}{suffix}", ACCENT)
             elif kind == "play_error":
                 self._playback_active = False
                 self._set_playback_status(f"⚠ {event[1]}", WARN)
@@ -1383,7 +1494,7 @@ class SortApp:
         self.publish_button.configure(
             state=state,
             style=style,
-            text="Zauktualizuj kolejność na Spotify",
+            text="Aktualizuj na Spotify",
         )
 
     def _set_controls_locked(self, locked: bool) -> None:
@@ -1410,6 +1521,10 @@ class SortApp:
             card["play1"].configure(state="normal" if can_seek_1m else "disabled")
         self.pause_button.configure(state="disabled" if locked else "normal")
         self.reset_button.configure(state="disabled" if locked else "normal")
+        has_pair = self.session.left is not None and self.session.right is not None
+        self.draw_button.configure(
+            state="normal" if (not locked and has_pair) else "disabled"
+        )
         if locked:
             self.publish_button.configure(state="disabled")
         else:
@@ -1431,8 +1546,8 @@ class SortApp:
         if self._playback_active:
             self._request_pause(silent=True)
         self._set_controls_locked(True)
-        self._set_publish_status("Aktualizowanie: łączenie ze Spotify…", MUTED)
-        self.publish_button.configure(text="Aktualizowanie…")
+        self._set_publish_status("Publikowanie: łączenie ze Spotify…", MUTED)
+        self.publish_button.configure(text="Publikowanie…")
         worker = threading.Thread(target=self._publish_worker, daemon=True)
         worker.start()
 
@@ -1461,16 +1576,16 @@ class SortApp:
                 _, done, total = event
                 if total > 0:
                     self._set_publish_status(
-                        f"Aktualizowanie: przesunięto {done}/{total} pozycji…", MUTED
+                        f"Publikowanie: przesunięto {done}/{total} pozycji…", MUTED
                     )
                     self.publish_button.configure(
-                        text=f"Aktualizowanie… {done}/{total}"
+                        text=f"Publikowanie… {done}/{total}"
                     )
                 else:
                     self._set_publish_status(
-                        "Aktualizowanie: kolejność już aktualna — weryfikuję…", MUTED
+                        "Publikowanie: kolejność już aktualna — weryfikuję…", MUTED
                     )
-                    self.publish_button.configure(text="Aktualizowanie…")
+                    self.publish_button.configure(text="Publikowanie…")
             elif kind == "done":
                 self._finish_publish(result=event[1], error_message=None)
             elif kind == "error":
@@ -1497,7 +1612,7 @@ class SortApp:
             return
         if result.verified:
             summary = (
-                f"Opublikowano posortowaną kolejność: {result.total_items} pozycji, "
+                f"Zaktualizowano kolejność: {result.total_items} pozycji, "
                 f"{result.operations} przesunięć."
             )
             notes = []
@@ -1597,6 +1712,7 @@ class SortApp:
             return
         if self.session.left is None or self.session.right is None:
             return
+        left_track, right_track = self.session.left, self.session.right
         now = time.monotonic()
         if now - self._last_vote_ts < 0.15:
             return
@@ -1612,23 +1728,28 @@ class SortApp:
             )
             return
 
-        if self._playback_active:
+        if self.auto_pause_var.get() and self._playback_active:
             self._request_pause(silent=True)
         self._publish_waiting_for_vote = False
         if self.reset_status_var.get():
             # Powiadomienie o resecie znika po nastepnym udanym porownaniu.
             self._set_reset_status("", MUTED)
-        self._ranking_highlights = {
-            result.winner_key: ACCENT,
-            result.loser_key: LOSS,
-        }
-
-        self.last_vote_var.set(
-            f"Ostatni wybór: wygrywa {result.winner_name}  "
-            f"({result.winner_rating_before:.1f} → {result.winner_rating_after:.1f} ELO)"
-            f"  •  przegrywa {result.loser_name}  "
-            f"({result.loser_rating_before:.1f} → {result.loser_rating_after:.1f} ELO)"
-        )
+        if result.is_draw:
+            self._ranking_highlights = {}
+            self.last_vote_var.set(
+                f"Ostatnie porównanie: remis — {left_track.name} • {right_track.name}"
+            )
+        else:
+            self._ranking_highlights = {
+                result.winner_key: ACCENT,
+                result.loser_key: LOSS,
+            }
+            self.last_vote_var.set(
+                f"Ostatni wybór: wygrywa {result.winner_name}  "
+                f"({result.winner_rating_before:.1f} → {result.winner_rating_after:.1f} ELO)"
+                f"  •  przegrywa {result.loser_name}  "
+                f"({result.loser_rating_before:.1f} → {result.loser_rating_after:.1f} ELO)"
+            )
         self._render_pair(result.left, result.right)
         self._render_ranking()
         self._update_controls()
@@ -1666,6 +1787,10 @@ class SortApp:
         self.stats_text_var.set(
             f"Porównania: {progress.votes} • aktywne utwory: {progress.active_count}"
         )
+        has_pair = self.session.left is not None and self.session.right is not None
+        self.draw_button.configure(
+            state="normal" if (not self._publishing and has_pair) else "disabled"
+        )
         self.header_stats_var.set(
             f"ID playlisty: {self.session.playlist_id} • "
             f"{progress.active_count} aktywnych utworów • "
@@ -1676,7 +1801,7 @@ class SortApp:
     def _on_close(self) -> None:
         if self._publishing:
             self._set_publish_status(
-                "Aktualizowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
+                "Publikowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
                 WARN,
             )
             return

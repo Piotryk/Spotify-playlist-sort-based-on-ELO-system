@@ -1,6 +1,7 @@
 """Czysta matematyka systemu ELO (bez I/O)."""
 
 from dataclasses import dataclass
+from typing import Optional
 
 
 @dataclass(frozen=True)
@@ -45,13 +46,13 @@ def update_ratings(
     games_a: int,
     rating_b: float,
     games_b: int,
-    winner_is_a: bool,
+    winner_is_a: Optional[bool],
     config: EloConfig,
 ) -> EloUpdate:
     """Zwraca nowe ratingi i skladniki obliczen dla pojedynku A vs B."""
     expected_a = expected_score(rating_a, rating_b)
     expected_b = 1.0 - expected_a
-    score_a = 1.0 if winner_is_a else 0.0
+    score_a = 0.5 if winner_is_a is None else 1.0 if winner_is_a else 0.0
     score_b = 1.0 - score_a
     k_a = k_factor(games_a, config)
     k_b = k_factor(games_b, config)
