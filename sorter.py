@@ -1,0 +1,199 @@
+"""Logika sesji sortowania: glos -> ELO -> zapis -> nastepna para + postep."""
+
+import random
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from elo import EloConfig, update_ratings
+from matcher import PairCandidate, choose_pair
+from models import Rating
+from repository import Repository, normalize_pair
+
+
+@dataclass(frozen=True)
+class Progress:
+    active_count: int
+    votes: int
+    min_games: int
+    games_floor: int
+    ready_count: int
+    percent: float
+    ready: bool
+
+
+@dataclass(frozen=True)
+class VoteResult:
+    comparison_id: int
+    winner_side: str
+    winner_key: str
+    loser_key: str
+    winner_name: str
+    loser_name: str
+    winner_rating_before: float
+    winner_rating_after: float
+    loser_rating_before: float
+    loser_rating_after: float
+    left: Optional[Rating]
+    right: Optional[Rating]
+    progress: Progress
+
+
+@dataclass(frozen=True)
+class RestartResult:
+    track_count: int
+    backup_path: Optional[Path]
+    progress: Progress
+
+
+class SortSession:
+    def __init__(
+        self,
+        repository: Repository,
+        playlist_id: str,
+        elo_config: Optional[EloConfig] = None,
+        rng: Optional[random.Random] = None,
+        lookahead: int = 2,
+    ):
+        self.repo = repository
+        self.playlist_id = playlist_id
+        self.elo_config = elo_config or EloConfig()
+        self.rng = rng or random.Random()
+        self.lookahead = lookahead
+
+        self._tracks: List[Rating] = []
+        self._votes = 0
+        self.left: Optional[Rating] = None
+        self.right: Optional[Rating] = None
+        self.progress = Progress(0, 0, self.elo_config.min_games, 0, 0, 0.0, False)
+        self.reload()
+
+    def reload(self) -> None:
+        """Wczytuje aktywny stan z bazy i wybiera pierwsza pare (bez wykluczen)."""
+        self._tracks = self.repo.get_active_tracks(self.playlist_id)
+        self._votes = self.repo.get_comparison_count(self.playlist_id)
+        self.progress = self._compute_progress()
+        self._advance_pair(exclude_pair=None)
+
+    def restart(self, backup_dir=None) -> RestartResult:
+        """Kopia bazy -> calkowity reset ratingow biezacej playlisty -> reload.
+
+        Po resecie wszystkie aktywne primary maja `initial_rating` (domyslnie
+        1500) i 0 gier; postep sesji zaczyna sie od zera.
+        """
+        backup_path = self.repo.backup_database(backup_dir)
+        track_count = self.repo.reset_ratings(
+            self.playlist_id, self.elo_config.initial_rating
+        )
+        self.reload()
+        return RestartResult(
+            track_count=track_count,
+            backup_path=backup_path,
+            progress=self.progress,
+        )
+
+    def _compute_progress(self) -> Progress:
+        min_games = self.elo_config.min_games
+        tracks = self._tracks
+        if not tracks:
+            return Progress(0, self._votes, min_games, 0, 0, 0.0, False)
+        capped_sum = sum(min(t.games, min_games) for t in tracks)
+        percent = 100.0 * capped_sum / (len(tracks) * min_games) if min_games > 0 else 100.0
+        ready_count = sum(1 for t in tracks if t.games >= min_games)
+        floor = min(t.games for t in tracks)
+        ready = ready_count == len(tracks)
+        return Progress(
+            active_count=len(tracks),
+            votes=self._votes,
+            min_games=min_games,
+            games_floor=floor,
+            ready_count=ready_count,
+            percent=percent,
+            ready=ready,
+        )
+
+    def _pair_counts(self, pairs):
+        return self.repo.get_pair_counts(self.playlist_id, pairs)
+
+    def _advance_pair(self, exclude_pair: Optional[Tuple[str, str]]) -> None:
+        candidates = [
+            PairCandidate(track_key=t.track_key, rating=t.rating, games=t.games)
+            for t in self._tracks
+        ]
+        pair = choose_pair(
+            candidates,
+            pair_count_provider=self._pair_counts,
+            rng=self.rng,
+            lookahead=self.lookahead,
+            exclude_pair=exclude_pair,
+        )
+        if pair is None:
+            self.left = None
+            self.right = None
+            return
+        by_key = {t.track_key: t for t in self._tracks}
+        self.left = by_key[pair[0]]
+        self.right = by_key[pair[1]]
+
+    def record_vote(self, winner_side: str) -> VoteResult:
+        """Zapisuje glos ('left'/'right'), aktualizuje ELO i wybiera nastepna pare."""
+        if self.left is None or self.right is None:
+            raise RuntimeError("Brak pary do porownania (playlista ma mniej niz 2 aktywne utwory)")
+        if winner_side not in ("left", "right"):
+            raise ValueError("winner_side musi byc 'left' albo 'right'")
+
+        left_before, right_before = self.left, self.right
+        winner_is_a = winner_side == "left"
+        update = update_ratings(
+            left_before.rating,
+            left_before.games,
+            right_before.rating,
+            right_before.games,
+            winner_is_a=winner_is_a,
+            config=self.elo_config,
+        )
+        winner_key = left_before.track_key if winner_is_a else right_before.track_key
+        loser_key = right_before.track_key if winner_is_a else left_before.track_key
+        comparison_id = self.repo.record_vote(
+            self.playlist_id,
+            left_before.track_key,
+            right_before.track_key,
+            winner_key,
+            left_before.rating,
+            right_before.rating,
+            update,
+        )
+
+        # Odswiezamy stan z bazy (spojnosc z zapisem) i wybieramy kolejna pare.
+        self._tracks = self.repo.get_active_tracks(self.playlist_id)
+        self._votes = self.repo.get_comparison_count(self.playlist_id)
+        self.progress = self._compute_progress()
+        played_pair = normalize_pair(left_before.track_key, right_before.track_key)
+        self._advance_pair(exclude_pair=played_pair)
+
+        if winner_is_a:
+            winner_name = left_before.name
+            loser_name = right_before.name
+            winner_before, winner_after = left_before.rating, update.rating_a
+            loser_before, loser_after = right_before.rating, update.rating_b
+        else:
+            winner_name = right_before.name
+            loser_name = left_before.name
+            winner_before, winner_after = right_before.rating, update.rating_b
+            loser_before, loser_after = left_before.rating, update.rating_a
+
+        return VoteResult(
+            comparison_id=comparison_id,
+            winner_side=winner_side,
+            winner_key=winner_key,
+            loser_key=loser_key,
+            winner_name=winner_name,
+            loser_name=loser_name,
+            winner_rating_before=winner_before,
+            winner_rating_after=winner_after,
+            loser_rating_before=loser_before,
+            loser_rating_after=loser_after,
+            left=self.left,
+            right=self.right,
+            progress=self.progress,
+        )

@@ -1,0 +1,66 @@
+"""Konfiguracja aplikacji SpotifySort ELO (sekrety tylko z .env)."""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from elo import EloConfig
+
+# Playlista na teraz (hardcoded): "Testy eloooooo"
+PLAYLIST_ID = "7tf81h3cB1RYQAiRErIxX4"
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def _require_env(name: str) -> str:
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        raise RuntimeError(
+            f"Brakuje zmiennej {name} w pliku .env (wzor: .env.example)."
+        )
+    return value
+
+
+SPOTIPY_CLIENT_ID = _require_env("SPOTIPY_CLIENT_ID")
+SPOTIPY_CLIENT_SECRET = _require_env("SPOTIPY_CLIENT_SECRET")
+SPOTIPY_CLIENT_URL = _require_env("SPOTIPY_CLIENT_URL")
+
+REQUIRED_SCOPES = (
+    "playlist-read-private",
+    "playlist-read-collaborative",
+    "playlist-modify-public",
+    "playlist-modify-private",
+    "user-read-playback-state",
+    "user-modify-playback-state",
+)
+SCOPE_MASTER = (os.getenv("SCOPE_MASTER") or " ".join(REQUIRED_SCOPES)).strip()
+_missing_scopes = [scope for scope in REQUIRED_SCOPES if scope not in SCOPE_MASTER.split()]
+if _missing_scopes:
+    raise RuntimeError(
+        "SCOPE_MASTER w .env nie zawiera wymaganych uprawnien: "
+        + ", ".join(_missing_scopes)
+    )
+
+
+# Pliki lokalne aplikacji (poza repozytorium)
+DATA_DIR = BASE_DIR / "data"
+COVER_CACHE_DIR = DATA_DIR / "cache" / "covers"
+DB_PATH = DATA_DIR / "spotify_sort_elo.db"
+BACKUP_DIR = DATA_DIR / "backups"
+OAUTH_CACHE_PATH = DATA_DIR / "oauth_cache"
+
+# Parametry ELO
+ELO_CONFIG = EloConfig(
+    initial_rating=1500.0,
+    min_games=5,
+    k_young=40.0,
+    k_mid=20.0,
+    k_old=10.0,
+    young_until=10,
+    mid_until=30,
+)
+
+# UI
+IMG_SIZE = 300

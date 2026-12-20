@@ -1,0 +1,1577 @@
+"""Okno Tkinter/ttk: porownywanie dwoch utworow, pasek postepu i status gotowosci."""
+
+import queue
+import threading
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+from pathlib import Path
+from tkinter import messagebox, ttk
+from typing import Dict, List, Optional
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
+
+from covers import CoverCache
+from playback import PlaybackController, PlaybackError
+from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
+from sorter import SortSession
+
+BASE_BG = "#121212"
+PANEL_BG = "#181818"
+CARD_BG = "#1f1f1f"
+CARD_BORDER = "#2c2c2c"
+TEXT = "#f5f5f5"
+MUTED = "#a7a7a7"
+ACCENT = "#1DB954"
+ACCENT_ACTIVE = "#1ed760"
+ACCENT_PRESSED = "#169c46"
+WARN = "#f0b232"
+LOSS = "#f15e6c"
+
+FONT_TITLE = ("Segoe UI", 20, "bold")
+FONT_SUBTITLE = ("Segoe UI", 10)
+FONT_TRACK = ("Segoe UI", 17, "bold")
+FONT_ARTIST = ("Segoe UI", 12)
+FONT_META = ("Segoe UI", 9)
+FONT_STATUS = ("Segoe UI", 11, "bold")
+FONT_SMALL = ("Segoe UI", 10)
+FONT_VS = ("Segoe UI", 18, "bold")
+FONT_RANKING = ("Segoe UI", 10)
+FONT_RANKING_ELO = ("Segoe UI", 10, "bold")
+
+TITLE_WRAP_PX = 320
+TITLE_MAX_LINES = 2
+TITLE_ELLIPSIS = "[...]"
+# Dwie linijki tytulu musza zmiescic sie w karcie razem z przyciskami playbacku.
+DEFAULT_WINDOW_HEIGHT = 980
+MIN_WINDOW_HEIGHT = 960
+# Lewy panel rankingu (F6).
+RANKING_CANVAS_WIDTH = 450
+RANKING_ROW_HEIGHT = 28
+RANKING_COVER_SIZE = 16
+RANKING_PADDING_X = 10
+RANKING_COVER_GAP = 8
+RANKING_ELO_WIDTH = 48
+RANKING_ELO_GAP = 8
+RANKING_TEXT_X = RANKING_PADDING_X + RANKING_COVER_SIZE + RANKING_COVER_GAP
+RANKING_TEXT_MAX_WIDTH = (
+    RANKING_CANVAS_WIDTH
+    - RANKING_TEXT_X
+    - RANKING_ELO_WIDTH
+    - RANKING_ELO_GAP
+    - RANKING_PADDING_X
+)
+RANKING_ROW_BG = "#242424"
+RANKING_EMPTY_TEXT = "Brak utworów na playliście."
+# Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
+NOTICE_LINES = 2
+NOTICE_WRAP_PX = 1200
+DEFAULT_WINDOW_WIDTH = 1540
+MIN_WINDOW_WIDTH = 1360
+
+
+def format_duration(duration_ms: int) -> str:
+    total_seconds = max(0, int(duration_ms) // 1000)
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def format_reset_success(
+    track_count: int,
+    initial_rating: float,
+    backup_path,
+    timestamp: Optional[str] = None,
+) -> str:
+    """Komunikat po udanym resecie: godzina na poczatku, liczba utworow i kopia."""
+    stamp = time.strftime("%H:%M") if timestamp is None else str(timestamp)
+    backup = str(backup_path) if backup_path else "—"
+    return (
+        f"[{stamp}] Zresetowano ratingi: {int(track_count)} utworów po "
+        f"{float(initial_rating):.0f} ELO. Kopia bazy: {backup}"
+    )
+
+
+def format_ranking_label(track) -> str:
+    """Wiersz rankingu: 'Artysta - Tytuł' z bezpiecznymi fallbackami."""
+    artist = " ".join(str(track.artists or "").split()) or "Nieznany artysta"
+    title = " ".join(str(track.name or "").split()) or "—"
+    return f"{artist} - {title}"
+
+
+def format_elo(rating: float) -> str:
+    return f"{float(rating):.1f}"
+
+
+def ranking_elo_color(
+    track,
+    initial_rating: float,
+    highlight: Optional[str] = None,
+) -> str:
+    """Kolor ELO w rankingu.
+
+    - zielony/czerwony dla dwoch utworow z ostatniego porownania (przekazany
+      `highlight`), kolor znika przy nastepnym porownaniu,
+    - zolty dla utworow z domyslnym ELO (0 gier, rating startowy),
+    - neutralny dla pozostalych.
+    """
+    if highlight is not None:
+        return highlight
+    if int(track.games) == 0 and abs(float(track.rating) - float(initial_rating)) < 1e-9:
+        return WARN
+    return TEXT
+
+
+def _line_with_ellipsis(line: str, ellipsis: str, max_width: int, measure) -> str:
+    """Skraca `line` tak, by po dodaniu ` [... ]` zmiescila sie w `max_width`."""
+    suffix = f" {ellipsis}" if line else ellipsis
+    if measure(line + suffix) <= max_width:
+        return line + suffix
+
+    words = line.split(" ") if line else []
+    while words and measure(" ".join(words) + suffix) > max_width:
+        words.pop()
+    if words:
+        return " ".join(words) + suffix
+
+    base = line
+    while base and measure(base + suffix) > max_width:
+        base = base[:-1]
+    base = base.rstrip()
+    return f"{base}{suffix}" if base else ellipsis
+
+
+def fit_title_lines(
+    text: str,
+    max_width: int,
+    measure,
+    max_lines: int = TITLE_MAX_LINES,
+    ellipsis: str = TITLE_ELLIPSIS,
+) -> str:
+    """Zawija tytul do co najwyzej `max_lines` linii; nadmiar konczy `[...]`.
+
+    Kazda zwrocona linia (poza skrajnie waskim kontenerem) ma szerokosc
+    <= `max_width` wg `measure`. Zwraca linie rozdzielone znakiem nowej linii.
+    """
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        return ""
+    if max_lines <= 0:
+        return ""
+    if measure(clean) <= max_width:
+        return clean
+
+    words = clean.split(" ")
+    lines = []
+    current = ""
+    truncated = False
+    index = 0
+    while index < len(words):
+        word = words[index]
+        candidate = word if not current else f"{current} {word}"
+        if measure(candidate) <= max_width:
+            current = candidate
+            index += 1
+            continue
+        if current:
+            lines.append(current)
+            current = ""
+            if len(lines) >= max_lines:
+                truncated = True
+                break
+            continue
+
+        # Pojedyncze slowo szersze niz linia — dzielimy je na kawalki.
+        cut = len(word)
+        while cut > 1 and measure(word[:cut]) > max_width:
+            cut -= 1
+        prefix, rest = word[:cut], word[cut:]
+        if not rest:
+            current = prefix
+            index += 1
+            continue
+        lines.append(prefix)
+        if len(lines) >= max_lines:
+            truncated = True
+            break
+        words[index] = rest
+
+    if not truncated:
+        if current:
+            lines.append(current)
+        return "\n".join(lines[:max_lines])
+
+    # Po przerwaniu `lines` ma `max_lines` pelnych linii — ostatnia dostaje `[...]`.
+    last = lines[-1] if lines else ""
+    kept = lines[:-1] if lines else []
+    kept.append(_line_with_ellipsis(last, ellipsis, max_width, measure))
+    return "\n".join(kept[:max_lines])
+
+
+class SortApp:
+    def __init__(
+        self,
+        root: tk.Tk,
+        session: SortSession,
+        playlist_name: str,
+        cover_cache: CoverCache,
+        playback: Optional[PlaybackController] = None,
+        publisher: Optional[Publisher] = None,
+        img_size: int = 300,
+        backup_dir: Optional[Path] = None,
+    ):
+        self.root = root
+        self.session = session
+        self.playlist_name = playlist_name
+        self.cover_cache = cover_cache
+        self.playback = playback
+        self.publisher = publisher
+        self.img_size = int(img_size)
+        self.backup_dir = backup_dir
+
+        self.cards: Dict[str, dict] = {}
+        self._card_images: Dict[str, ImageTk.PhotoImage] = {}
+        self._placeholder_photos: Dict[str, ImageTk.PhotoImage] = {}
+        self._placeholder_font = None
+        self._cover_generation = {"left": 0, "right": 0}
+        self._displayed_key = {"left": None, "right": None}
+        self._cover_queue: "queue.Queue" = queue.Queue()
+        self._poll_job: Optional[str] = None
+        self._last_vote_ts = 0.0
+        self._playback_queue: "queue.Queue" = queue.Queue()
+        self._playback_pending = 0
+        self._playback_active = False
+        self._publish_queue: "queue.Queue" = queue.Queue()
+        self._publishing = False
+        self._publish_waiting_for_vote = False
+
+        # Lewy panel rankingu (F6): stan kolorow i mini okladek.
+        self._ranking_tracks: List = []
+        self._ranking_highlights: Dict[str, str] = {}
+        self._mini_photos: Dict[str, ImageTk.PhotoImage] = {}
+        self._mini_placeholder: Optional[ImageTk.PhotoImage] = None
+        self._mini_fetch_queue: "queue.Queue" = queue.Queue()
+        self._mini_result_queue: "queue.Queue" = queue.Queue()
+        self._mini_requested: set = set()
+        self._mini_failed: set = set()
+        self._mini_fetching = False
+        self._ranking_photo_items: Dict[str, List[int]] = {}
+        # Wspolny obszar komunikatow: aktywny jest ostatnio ustawiony niepusty tekst.
+        self._notice_source: Optional[str] = None
+        self._publish_status_color = MUTED
+        self._reset_status_color = MUTED
+
+        self.header_stats_var = tk.StringVar(value="")
+        self.progress_text_var = tk.StringVar(value="")
+        self.percent_var = tk.StringVar(value="0%")
+        self.progress_var = tk.DoubleVar(value=0.0)
+        self.ready_text_var = tk.StringVar(value="")
+        self.stats_text_var = tk.StringVar(value="")
+        self.last_vote_var = tk.StringVar(value="")
+        self.playback_status_var = tk.StringVar(value="")
+        self.publish_status_var = tk.StringVar(value="")
+        self.reset_status_var = tk.StringVar(value="")
+
+        self._title_font = tkfont.Font(root=self.root, font=FONT_TRACK)
+        self._ranking_font = tkfont.Font(root=self.root, font=FONT_RANKING)
+        self._ranking_elo_font = tkfont.Font(root=self.root, font=FONT_RANKING_ELO)
+        self._small_font = tkfont.Font(root=self.root, font=FONT_SMALL)
+        self._small_linespace = int(self._small_font.metrics("linespace"))
+        # Rezerwacja stalej wysokosci na komunikaty (2 linie + margines).
+        self._notice_height = NOTICE_LINES * self._small_linespace + 4
+        self._setup_window()
+        self._build_styles()
+        self._build_layout()
+        self._bind_events()
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+        self._update_controls()
+        self._poll_queues()
+
+    # -- okno i styl -------------------------------------------------------
+
+    def _setup_window(self) -> None:
+        self.root.title(f"SpotifySort ELO — {self.playlist_name}")
+        self.root.configure(bg=BASE_BG)
+        width, height = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
+        x = max(0, (self.root.winfo_screenwidth() - width) // 2)
+        y = max(0, (self.root.winfo_screenheight() - height) // 2 - 20)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
+    def _build_styles(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "Vote.TButton",
+            font=("Segoe UI", 12, "bold"),
+            padding=(18, 10),
+            background=ACCENT,
+            foreground="#000000",
+            borderwidth=0,
+            focuscolor=ACCENT,
+        )
+        style.map(
+            "Vote.TButton",
+            background=[
+                ("disabled", "#343434"),
+                ("pressed", ACCENT_PRESSED),
+                ("active", ACCENT_ACTIVE),
+            ],
+            foreground=[("disabled", "#777777")],
+        )
+        style.configure(
+            "Green.Horizontal.TProgressbar",
+            troughcolor="#2a2a2a",
+            background=ACCENT,
+            bordercolor="#2a2a2a",
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+            thickness=14,
+        )
+        style.configure(
+            "Play.TButton",
+            font=("Segoe UI", 9, "bold"),
+            padding=(10, 5),
+            background="#2b2b2b",
+            foreground=TEXT,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "Play.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
+            "Pause.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(12, 6),
+            background="#2b2b2b",
+            foreground=TEXT,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "Pause.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
+            "Reset.TButton",
+            font=("Segoe UI", 9, "bold"),
+            padding=(10, 5),
+            background="#2b2b2b",
+            foreground=WARN,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "Reset.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
+            "Ranking.Vertical.TScrollbar",
+            background="#3a3a3a",
+            troughcolor=PANEL_BG,
+            bordercolor=PANEL_BG,
+            darkcolor="#3a3a3a",
+            lightcolor="#3a3a3a",
+            arrowcolor=MUTED,
+        )
+        style.map(
+            "Ranking.Vertical.TScrollbar",
+            background=[("pressed", "#565656"), ("active", "#4a4a4a")],
+        )
+        style.configure(
+            "Publish.TButton",
+            font=("Segoe UI", 11, "bold"),
+            padding=(16, 8),
+            background=ACCENT,
+            foreground="#000000",
+            borderwidth=0,
+            focuscolor=ACCENT,
+        )
+        style.map(
+            "Publish.TButton",
+            background=[
+                ("disabled", "#343434"),
+                ("pressed", ACCENT_PRESSED),
+                ("active", ACCENT_ACTIVE),
+            ],
+            foreground=[("disabled", "#777777")],
+        )
+        style.configure(
+            "PublishIdle.TButton",
+            font=("Segoe UI", 11, "bold"),
+            padding=(16, 8),
+            background="#2b2b2b",
+            foreground=TEXT,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "PublishIdle.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+
+    def _make_card(self, parent: tk.Frame, side: str) -> dict:
+        frame = tk.Frame(
+            parent,
+            bg=CARD_BG,
+            highlightbackground=CARD_BORDER,
+            highlightthickness=1,
+            padx=20,
+            pady=18,
+        )
+        inner = tk.Frame(frame, bg=CARD_BG)
+        inner.pack(fill="both", expand=True)
+        inner.grid_columnconfigure(0, weight=1)
+        # Wiersz 4 to elastyczny odstep: okładka i tytuł są zawsze na górze,
+        # a przyciski zawsze na dole karty — niezaleznie od dlugosci tekstow.
+        inner.grid_rowconfigure(4, weight=1)
+
+        cover = tk.Label(inner, bg=CARD_BG, bd=0)
+        cover.grid(row=0, column=0, pady=(0, 12))
+
+        title = tk.Label(
+            inner,
+            text="",
+            font=self._title_font,
+            fg=TEXT,
+            bg=CARD_BG,
+            wraplength=TITLE_WRAP_PX,
+            justify="center",
+            height=TITLE_MAX_LINES,
+        )
+        title.grid(row=1, column=0)
+
+        artist = tk.Label(
+            inner,
+            text="",
+            font=FONT_ARTIST,
+            fg=MUTED,
+            bg=CARD_BG,
+            wraplength=320,
+            justify="center",
+            pady=3,
+        )
+        artist.grid(row=2, column=0)
+
+        meta = tk.Label(
+            inner,
+            text="",
+            font=FONT_META,
+            fg=MUTED,
+            bg=CARD_BG,
+            wraplength=320,
+            justify="center",
+        )
+        meta.grid(row=3, column=0, pady=(0, 10))
+
+        button = ttk.Button(
+            inner,
+            text="Wybieram",
+            style="Vote.TButton",
+            command=lambda: self._vote(side),
+        )
+        button.grid(row=5, column=0, pady=(4, 0))
+
+        play_row = tk.Frame(inner, bg=CARD_BG)
+        play_row.grid(row=6, column=0, pady=(10, 0))
+
+        play0 = ttk.Button(
+            play_row,
+            text="▶  Od 0:00",
+            style="Play.TButton",
+            command=lambda: self._play(side, 0),
+        )
+        play0.pack(side="left", padx=(0, 6))
+
+        play1 = ttk.Button(
+            play_row,
+            text="▶  Od 1:00",
+            style="Play.TButton",
+            command=lambda: self._play(side, 60000),
+        )
+        play1.pack(side="left")
+
+        return {
+            "frame": frame,
+            "inner": inner,
+            "cover": cover,
+            "title": title,
+            "artist": artist,
+            "meta": meta,
+            "button": button,
+            "play0": play0,
+            "play1": play1,
+        }
+
+    def _build_layout(self) -> None:
+        header = tk.Frame(self.root, bg=BASE_BG)
+        header.pack(side="top", fill="x", padx=28, pady=(16, 6))
+
+        header_left = tk.Frame(header, bg=BASE_BG)
+        header_left.pack(side="left", fill="x", expand=True)
+        tk.Label(
+            header_left,
+            text=self.playlist_name,
+            font=FONT_TITLE,
+            fg=TEXT,
+            bg=BASE_BG,
+            anchor="w",
+        ).pack(side="top", anchor="w")
+        tk.Label(
+            header_left,
+            textvariable=self.header_stats_var,
+            font=FONT_SUBTITLE,
+            fg=MUTED,
+            bg=BASE_BG,
+            anchor="w",
+        ).pack(side="top", anchor="w", pady=(2, 0))
+
+        header_right = tk.Frame(header, bg=BASE_BG)
+        header_right.pack(side="right", anchor="ne")
+        self.playback_status_label = tk.Label(
+            header_right,
+            textvariable=self.playback_status_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=BASE_BG,
+            anchor="e",
+            justify="right",
+            wraplength=460,
+        )
+        self.playback_status_label.pack(side="top", anchor="e")
+        self.pause_button = ttk.Button(
+            header_right,
+            text="⏸  Pauza",
+            style="Pause.TButton",
+            command=self._pause,
+        )
+        self.pause_button.pack(side="top", anchor="e", pady=(4, 0))
+
+        controls = tk.Frame(self.root, bg=PANEL_BG, padx=28, pady=14)
+        controls.pack(side="bottom", fill="x")
+
+        progress_row = tk.Frame(controls, bg=PANEL_BG)
+        progress_row.pack(fill="x")
+        tk.Label(
+            progress_row,
+            textvariable=self.progress_text_var,
+            font=FONT_SMALL,
+            fg=TEXT,
+            bg=PANEL_BG,
+            anchor="w",
+        ).pack(side="left")
+        tk.Label(
+            progress_row,
+            textvariable=self.percent_var,
+            font=FONT_STATUS,
+            fg=ACCENT,
+            bg=PANEL_BG,
+            anchor="e",
+        ).pack(side="right")
+
+        self.progress_bar = ttk.Progressbar(
+            controls,
+            variable=self.progress_var,
+            maximum=100.0,
+            mode="determinate",
+            style="Green.Horizontal.TProgressbar",
+        )
+        self.progress_bar.pack(fill="x", pady=(6, 8))
+
+        publish_row = tk.Frame(controls, bg=PANEL_BG)
+        publish_row.pack(fill="x", pady=(0, 10))
+        self.publish_button = ttk.Button(
+            publish_row,
+            text="Sortuj i wyślij na Spotify",
+            style="PublishIdle.TButton",
+            command=self._publish,
+        )
+        self.publish_button.pack(side="left")
+        self.publish_status_label = tk.Label(
+            publish_row,
+            textvariable=self.publish_status_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=PANEL_BG,
+            anchor="w",
+            justify="left",
+            wraplength=740,
+        )
+        self.publish_status_label.pack(side="left", padx=(14, 0), fill="x", expand=True)
+
+        self.ready_label = tk.Label(
+            controls,
+            textvariable=self.ready_text_var,
+            font=FONT_STATUS,
+            fg=TEXT,
+            bg=PANEL_BG,
+            anchor="w",
+            justify="left",
+            wraplength=1100,
+        )
+        self.ready_label.pack(fill="x")
+
+        bottom_row = tk.Frame(controls, bg=PANEL_BG)
+        bottom_row.pack(fill="x", pady=(8, 0))
+        tk.Label(
+            bottom_row,
+            textvariable=self.stats_text_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=PANEL_BG,
+            anchor="w",
+        ).pack(side="left")
+        tk.Label(
+            controls,
+            textvariable=self.last_vote_var,
+            font=FONT_SMALL,
+            fg=TEXT,
+            bg=PANEL_BG,
+            anchor="w",
+            justify="left",
+            wraplength=1100,
+        ).pack(fill="x", pady=(4, 0))
+
+        reset_row = tk.Frame(controls, bg=PANEL_BG)
+        reset_row.pack(fill="x", pady=(8, 0))
+        self.reset_button = ttk.Button(
+            reset_row,
+            text="Reset ratingów…",
+            style="Reset.TButton",
+            command=self._reset_ratings,
+        )
+        self.reset_button.pack(side="left")
+        self.reset_status_label = tk.Label(
+            reset_row,
+            textvariable=self.reset_status_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=PANEL_BG,
+            anchor="w",
+            justify="left",
+            wraplength=900,
+        )
+        self.reset_status_label.pack(side="left", padx=(12, 0), fill="x", expand=True)
+
+        body = tk.Frame(self.root, bg=BASE_BG)
+        body.pack(side="top", fill="both", expand=True)
+        body.grid_columnconfigure(0, weight=0)
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(0, weight=1)
+
+        self.ranking_panel = self._make_ranking_panel(body)
+        self.ranking_panel.grid(
+            row=0, column=0, sticky="nsew", padx=(16, 12), pady=(8, 10)
+        )
+
+        comparison = tk.Frame(body, bg=BASE_BG)
+        comparison.grid(
+            row=0, column=1, sticky="nsew", padx=(0, 24), pady=(8, 10)
+        )
+        comparison.grid_columnconfigure(0, weight=1, uniform="cards")
+        comparison.grid_columnconfigure(2, weight=1, uniform="cards")
+        comparison.grid_columnconfigure(1, weight=0)
+        comparison.grid_rowconfigure(0, weight=1)
+
+        self.cards["left"] = self._make_card(comparison, "left")
+        self.cards["left"]["frame"].grid(row=0, column=0, sticky="nsew")
+        tk.Label(comparison, text="VS", font=FONT_VS, fg=MUTED, bg=BASE_BG).grid(
+            row=0, column=1, padx=16
+        )
+        self.cards["right"] = self._make_card(comparison, "right")
+        self.cards["right"]["frame"].grid(row=0, column=2, sticky="nsew")
+
+    def _make_ranking_panel(self, parent: tk.Frame) -> tk.Frame:
+        panel = tk.Frame(
+            parent,
+            bg=PANEL_BG,
+            highlightbackground=CARD_BORDER,
+            highlightthickness=1,
+        )
+        tk.Label(
+            panel,
+            text="Ranking ELO",
+            font=FONT_STATUS,
+            fg=TEXT,
+            bg=PANEL_BG,
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(10, 6))
+
+        list_frame = tk.Frame(panel, bg=PANEL_BG)
+        list_frame.pack(fill="both", expand=True, padx=(8, 4), pady=(0, 8))
+
+        canvas = tk.Canvas(
+            list_frame,
+            bg=PANEL_BG,
+            highlightthickness=0,
+            bd=0,
+            width=RANKING_CANVAS_WIDTH,
+            height=200,
+            yscrollincrement=RANKING_ROW_HEIGHT,
+        )
+        scrollbar = ttk.Scrollbar(
+            list_frame,
+            orient="vertical",
+            command=canvas.yview,
+            style="Ranking.Vertical.TScrollbar",
+        )
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        canvas.bind("<MouseWheel>", self._on_ranking_mousewheel)
+        canvas.bind("<Button-4>", lambda _e: self._scroll_ranking(-3))
+        canvas.bind("<Button-5>", lambda _e: self._scroll_ranking(3))
+        self.ranking_canvas = canvas
+        self.ranking_scrollbar = scrollbar
+        return panel
+
+    def _scroll_ranking(self, units: int) -> str:
+        self.ranking_canvas.yview_scroll(units, "units")
+        return "break"
+
+    def _on_ranking_mousewheel(self, event) -> str:
+        if event.delta:
+            return self._scroll_ranking(-3 if event.delta > 0 else 3)
+        return "break"
+
+    # -- lewy panel rankingu (F6, tylko odczyt) ----------------------------
+
+    def _mini_placeholder_photo(self) -> ImageTk.PhotoImage:
+        if self._mini_placeholder is None:
+            image = Image.new(
+                "RGB", (RANKING_COVER_SIZE, RANKING_COVER_SIZE), (44, 44, 48)
+            )
+            draw = ImageDraw.Draw(image)
+            color = (130, 130, 138)
+            draw.ellipse((3, 8, 8, 13), fill=color)
+            draw.rectangle((7, 4, 9, 11), fill=color)
+            draw.polygon([(9, 4), (13, 5), (13, 8), (9, 6)], fill=color)
+            self._mini_placeholder = ImageTk.PhotoImage(image, master=self.root)
+        return self._mini_placeholder
+
+    def _mini_photo_from_path(self, path) -> Optional[ImageTk.PhotoImage]:
+        try:
+            with Image.open(path) as image:
+                fitted = ImageOps.fit(
+                    image.convert("RGB"),
+                    (RANKING_COVER_SIZE, RANKING_COVER_SIZE),
+                    method=Image.Resampling.LANCZOS,
+                )
+                return ImageTk.PhotoImage(fitted, master=self.root)
+        except Exception:
+            try:
+                Path(path).unlink()
+            except OSError:
+                pass
+            return None
+
+    def _queue_mini_cover(self, url: str) -> None:
+        if (
+            not url
+            or url in self._mini_photos
+            or url in self._mini_failed
+            or url in self._mini_requested
+        ):
+            return
+        self._mini_requested.add(url)
+        self._mini_fetch_queue.put(url)
+        if not self._mini_fetching:
+            self._mini_fetching = True
+            worker = threading.Thread(target=self._mini_cover_worker, daemon=True)
+            worker.start()
+
+    def _mini_cover_worker(self) -> None:
+        while True:
+            try:
+                url = self._mini_fetch_queue.get_nowait()
+            except queue.Empty:
+                break
+            path_str = None
+            try:
+                path = self.cover_cache.fetch_to_cache(url)
+                if path is not None:
+                    path_str = str(path)
+            except Exception:
+                path_str = None
+            self._mini_result_queue.put((url, path_str))
+        self._mini_result_queue.put(("__done__", None))
+
+    def _drain_mini_cover_results(self) -> None:
+        while True:
+            try:
+                url, path_str = self._mini_result_queue.get_nowait()
+            except queue.Empty:
+                break
+            if url == "__done__":
+                self._mini_fetching = False
+                if not self._mini_fetch_queue.empty():
+                    self._mini_fetching = True
+                    worker = threading.Thread(
+                        target=self._mini_cover_worker, daemon=True
+                    )
+                    worker.start()
+                continue
+            self._mini_requested.discard(url)
+            if path_str is None:
+                self._mini_failed.add(url)
+                continue
+            photo = self._mini_photo_from_path(path_str)
+            if photo is None:
+                self._mini_failed.add(url)
+                continue
+            self._mini_photos[url] = photo
+            for item_id in self._ranking_photo_items.get(url, []):
+                try:
+                    self.ranking_canvas.itemconfigure(item_id, image=photo)
+                except tk.TclError:
+                    pass
+
+    def _render_ranking(self) -> None:
+        canvas = self.ranking_canvas
+        try:
+            old_view = float(canvas.yview()[0])
+        except tk.TclError:
+            old_view = 0.0
+
+        rows = self.session.repo.get_ranked_tracks(self.session.playlist_id)
+        self._ranking_tracks = rows
+        canvas.delete("all")
+        self._ranking_photo_items = {}
+
+        if not rows:
+            canvas.create_text(
+                RANKING_CANVAS_WIDTH // 2,
+                26,
+                text=RANKING_EMPTY_TEXT,
+                font=self._ranking_font,
+                fill=MUTED,
+                tags=("ranking_empty",),
+            )
+            canvas.configure(
+                scrollregion=(0, 0, RANKING_CANVAS_WIDTH, RANKING_ROW_HEIGHT * 2)
+            )
+            canvas.yview_moveto(0.0)
+            return
+
+        current_keys = set()
+        if self.session.left is not None:
+            current_keys.add(self.session.left.track_key)
+        if self.session.right is not None:
+            current_keys.add(self.session.right.track_key)
+        initial_rating = self.session.elo_config.initial_rating
+
+        for index, track in enumerate(rows):
+            y = index * RANKING_ROW_HEIGHT
+            center_y = y + RANKING_ROW_HEIGHT // 2
+            if track.track_key in current_keys:
+                canvas.create_rectangle(
+                    0,
+                    y,
+                    RANKING_CANVAS_WIDTH,
+                    y + RANKING_ROW_HEIGHT,
+                    fill=RANKING_ROW_BG,
+                    outline="",
+                    tags=("ranking_current", f"key:{track.track_key}"),
+                )
+
+            label = format_ranking_label(track)
+            fitted_label = fit_title_lines(
+                label,
+                RANKING_TEXT_MAX_WIDTH,
+                self._ranking_font.measure,
+                max_lines=1,
+                ellipsis="…",
+            )
+            url = None if track.is_local else track.image_url
+            if url:
+                photo = self._mini_photos.get(url)
+                if photo is None:
+                    photo = self._mini_placeholder_photo()
+                    self._queue_mini_cover(url)
+            else:
+                photo = self._mini_placeholder_photo()
+            image_id = canvas.create_image(
+                RANKING_PADDING_X,
+                center_y,
+                anchor="w",
+                image=photo,
+                tags=("ranking_cover", f"key:{track.track_key}"),
+            )
+            if url:
+                self._ranking_photo_items.setdefault(url, []).append(image_id)
+
+            canvas.create_text(
+                RANKING_TEXT_X,
+                center_y,
+                anchor="w",
+                text=fitted_label,
+                font=self._ranking_font,
+                fill=TEXT,
+                tags=("ranking_label", f"key:{track.track_key}"),
+            )
+            color = ranking_elo_color(
+                track,
+                initial_rating,
+                self._ranking_highlights.get(track.track_key),
+            )
+            canvas.create_text(
+                RANKING_CANVAS_WIDTH - RANKING_PADDING_X,
+                center_y,
+                anchor="e",
+                text=format_elo(track.rating),
+                font=self._ranking_elo_font,
+                fill=color,
+                tags=("ranking_elo", f"key:{track.track_key}"),
+            )
+
+        canvas.configure(
+            scrollregion=(0, 0, RANKING_CANVAS_WIDTH, len(rows) * RANKING_ROW_HEIGHT)
+        )
+        canvas.yview_moveto(max(0.0, min(1.0, old_view)))
+
+    def _bind_events(self) -> None:
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Left>", lambda _event: self._vote("left"))
+        self.root.bind("<Right>", lambda _event: self._vote("right"))
+
+    # -- okładki -----------------------------------------------------------
+
+    def _get_placeholder_font(self):
+        if self._placeholder_font is None:
+            font = None
+            for filename in ("segoeuib.ttf", "arialbd.ttf", "arial.ttf"):
+                try:
+                    font = ImageFont.truetype(filename, 20)
+                    break
+                except OSError:
+                    continue
+            if font is None:
+                font = ImageFont.load_default()
+            self._placeholder_font = font
+        return self._placeholder_font
+
+    def _placeholder_photo(self, text: str) -> ImageTk.PhotoImage:
+        photo = self._placeholder_photos.get(text)
+        if photo is not None:
+            return photo
+
+        image = Image.new("RGB", (self.img_size, self.img_size), (36, 36, 40))
+        draw = ImageDraw.Draw(image)
+        font = self._get_placeholder_font()
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+        except Exception:
+            bbox = (0, 0, 0, 0)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+        x = (self.img_size - text_w) / 2 - bbox[0]
+        y = (self.img_size - text_h) / 2 - bbox[1]
+        draw.text((x, y), text, font=font, fill=(150, 150, 155))
+
+        photo = ImageTk.PhotoImage(image)
+        self._placeholder_photos[text] = photo
+        return photo
+
+    def _set_image(self, side: str, photo: ImageTk.PhotoImage) -> None:
+        self.cards[side]["cover"].configure(image=photo)
+        self._card_images[side] = photo
+
+    def _photo_from_path(self, path) -> Optional[ImageTk.PhotoImage]:
+        try:
+            with Image.open(path) as image:
+                rgb = image.convert("RGB")
+                fitted = ImageOps.fit(
+                    rgb,
+                    (self.img_size, self.img_size),
+                    method=Image.Resampling.LANCZOS,
+                )
+                return ImageTk.PhotoImage(fitted)
+        except Exception:
+            # Uszkodzony plik w cache usuwamy, zeby mozna bylo pobrac ponownie.
+            try:
+                Path(path).unlink()
+            except OSError:
+                pass
+            return None
+
+    def _load_cover(self, side: str, track) -> None:
+        self._cover_generation[side] += 1
+        generation = self._cover_generation[side]
+
+        if track is None:
+            self._displayed_key[side] = None
+            self._set_image(side, self._placeholder_photo("—"))
+            return
+
+        self._displayed_key[side] = track.track_key
+        if track.is_local:
+            self._set_image(side, self._placeholder_photo("PLIK LOKALNY"))
+            return
+        url = track.image_url
+        if not url:
+            self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+            return
+
+        cached = self.cover_cache.get_cached(url)
+        if cached is not None:
+            photo = self._photo_from_path(cached)
+            if photo is not None:
+                self._set_image(side, photo)
+                return
+
+        self._set_image(side, self._placeholder_photo("ŁADOWANIE..."))
+        worker = threading.Thread(
+            target=self._cover_worker,
+            args=(side, generation, track.track_key, url),
+            daemon=True,
+        )
+        worker.start()
+
+    def _cover_worker(self, side: str, generation: int, track_key: str, url: str) -> None:
+        path_str = None
+        try:
+            path = self.cover_cache.fetch_to_cache(url)
+            if path is not None:
+                path_str = str(path)
+        except Exception:
+            path_str = None
+        self._cover_queue.put((side, generation, track_key, path_str))
+
+    def _poll_queues(self) -> None:
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        while True:
+            try:
+                side, generation, track_key, path_str = self._cover_queue.get_nowait()
+            except queue.Empty:
+                break
+            if generation != self._cover_generation.get(side):
+                continue
+            if track_key != self._displayed_key.get(side):
+                continue
+            if path_str is None:
+                self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+                continue
+            photo = self._photo_from_path(path_str)
+            if photo is None:
+                self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+            else:
+                self._set_image(side, photo)
+
+        self._drain_mini_cover_results()
+        self._drain_playback_results()
+        self._drain_publish_results()
+
+        try:
+            self._poll_job = self.root.after(100, self._poll_queues)
+        except tk.TclError:
+            self._poll_job = None
+
+    # -- playback ----------------------------------------------------------
+
+    def _set_playback_status(self, text: str, color: str = MUTED) -> None:
+        self.playback_status_var.set(text)
+        self.playback_status_label.configure(fg=color)
+
+    def _play(self, side: str, position_ms: int) -> None:
+        if self._publishing:
+            return
+        if self.playback is None:
+            self._set_playback_status("Odtwarzanie jest niedostępne.", WARN)
+            return
+        if self._playback_pending > 0:
+            return
+        track = self.session.left if side == "left" else self.session.right
+        if track is None:
+            return
+        if track.is_local or not track.uri:
+            self._set_playback_status(
+                "Pliki lokalne nie mogą być odtwarzane przez Spotify.", WARN
+            )
+            return
+
+        self._playback_pending += 1
+        # Optymistycznie: jesli play sie uda, auto-pauza po glosie zadziala.
+        self._playback_active = True
+        self._set_playback_status("Łączenie ze Spotify…", MUTED)
+        worker = threading.Thread(
+            target=self._play_worker,
+            args=(track.name, track.uri, int(position_ms)),
+            daemon=True,
+        )
+        worker.start()
+
+    def _play_worker(self, name: str, uri: str, position_ms: int) -> None:
+        try:
+            self.playback.play(uri, position_ms=position_ms)
+            self._playback_queue.put(("playing", name, position_ms))
+        except PlaybackError as exc:
+            self._playback_queue.put(("play_error", exc.message))
+        except Exception as exc:
+            self._playback_queue.put(
+                ("play_error", f"Nie udało się odtworzyć utworu: {exc}")
+            )
+
+    def _pause(self) -> None:
+        if self._publishing:
+            return
+        if self.playback is None or self._playback_pending > 0:
+            return
+        self._request_pause(silent=False)
+
+    def _request_pause(self, silent: bool) -> None:
+        if self.playback is None:
+            return
+        self._playback_pending += 1
+        self._playback_active = False
+        if not silent:
+            self._set_playback_status("Zatrzymywanie…", MUTED)
+        worker = threading.Thread(
+            target=self._pause_worker, args=(silent,), daemon=True
+        )
+        worker.start()
+
+    def _pause_worker(self, silent: bool) -> None:
+        try:
+            self.playback.pause()
+            self._playback_queue.put(("auto_paused" if silent else "paused",))
+        except PlaybackError as exc:
+            self._playback_queue.put(
+                ("auto_pause_error" if silent else "pause_error", exc.message)
+            )
+        except Exception as exc:
+            self._playback_queue.put(
+                (
+                    "auto_pause_error" if silent else "pause_error",
+                    f"Nie udało się zatrzymać odtwarzania: {exc}",
+                )
+            )
+
+    def _drain_playback_results(self) -> None:
+        while True:
+            try:
+                event = self._playback_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._playback_pending = max(0, self._playback_pending - 1)
+            kind = event[0]
+            if kind == "playing":
+                _, name, position_ms = event
+                self._playback_active = True
+                total_seconds = max(0, int(position_ms)) // 1000
+                position = f"{total_seconds // 60}:{total_seconds % 60:02d}"
+                self._set_playback_status(
+                    f"▶ Gra: {name} (od {position})", ACCENT
+                )
+            elif kind == "play_error":
+                self._playback_active = False
+                self._set_playback_status(f"⚠ {event[1]}", WARN)
+            elif kind == "paused":
+                self._playback_active = False
+                self._set_playback_status("⏸ Zatrzymano", MUTED)
+            elif kind == "auto_paused":
+                self._playback_active = False
+                self._set_playback_status("⏸ Zatrzymano po wyborze", MUTED)
+            elif kind == "pause_error":
+                self._set_playback_status(f"⚠ {event[1]}", WARN)
+            elif kind == "auto_pause_error":
+                # Auto-pauza nie moze blokowac ani zasmiecac przeplywu glosowania.
+                pass
+
+    # -- publikacja --------------------------------------------------------
+
+    def _set_publish_status(self, text: str, color: str = MUTED) -> None:
+        self.publish_status_var.set(text)
+        self.publish_status_label.configure(fg=color)
+
+    def _set_reset_status(self, text: str, color: str = MUTED) -> None:
+        self.reset_status_var.set(text)
+        self.reset_status_label.configure(fg=color)
+
+    # -- reset ratingow (F5.5) ---------------------------------------------
+
+    def _reset_ratings(self) -> None:
+        if self._publishing:
+            return
+        confirmed = messagebox.askokcancel(
+            "Reset ratingów",
+            "Zresetować wszystkie ratingi i historię porównań tej playlisty?\n\n"
+            "• Wszystkie aktywne utwory dostaną 1500 ELO i 0 gier.\n"
+            "• Historia porównań zostanie usunięta (nie da się jej cofnąć).\n"
+            "• Przed resetem automatycznie powstanie kopia bazy w data/backups/.\n"
+            "• Kolejność playlisty na Spotify pozostanie bez zmian.\n\n"
+            "Kontynuować?",
+            icon="warning",
+            default=messagebox.CANCEL,
+            parent=self.root,
+        )
+        if not confirmed:
+            return
+        try:
+            result = self.session.restart(backup_dir=self.backup_dir)
+        except Exception as exc:
+            self._set_reset_status(
+                f"⚠ Nie udało się zresetować ratingów: {exc}", WARN
+            )
+            return
+
+        if self._playback_active:
+            self._request_pause(silent=True)
+        self._publish_waiting_for_vote = False
+        self._ranking_highlights = {}
+        self.last_vote_var.set("")
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+        self._update_controls()
+        self._set_publish_status("", MUTED)
+        self._set_reset_status(
+            format_reset_success(
+                result.track_count,
+                self.session.elo_config.initial_rating,
+                result.backup_path,
+            ),
+            ACCENT,
+        )
+
+    def _update_publish_button(self) -> None:
+        if self.publisher is None:
+            self.publish_button.configure(state="disabled", style="PublishIdle.TButton")
+            return
+        if self._publishing:
+            return
+        style = (
+            "Publish.TButton"
+            if self.session.progress.ready
+            else "PublishIdle.TButton"
+        )
+        state = "disabled" if self._publish_waiting_for_vote else "normal"
+        self.publish_button.configure(
+            state=state,
+            style=style,
+            text="Sortuj i wyślij na Spotify",
+        )
+
+    def _set_controls_locked(self, locked: bool) -> None:
+        self._publishing = locked
+        for side in ("left", "right"):
+            track = self.session.left if side == "left" else self.session.right
+            card = self.cards[side]
+            card["button"].configure(
+                state="normal" if (not locked and track is not None) else "disabled"
+            )
+            playable = (
+                not locked
+                and self.playback is not None
+                and track is not None
+                and not track.is_local
+                and bool(track.uri)
+            )
+            card["play0"].configure(state="normal" if playable else "disabled")
+            can_seek_1m = (
+                playable
+                and track is not None
+                and (track.duration_ms <= 0 or track.duration_ms >= 75000)
+            )
+            card["play1"].configure(state="normal" if can_seek_1m else "disabled")
+        self.pause_button.configure(state="disabled" if locked else "normal")
+        self.reset_button.configure(state="disabled" if locked else "normal")
+        if locked:
+            self.publish_button.configure(state="disabled")
+        else:
+            self._update_publish_button()
+
+    def _publish(self) -> None:
+        if (
+            self.publisher is None
+            or self._publishing
+            or self._publish_waiting_for_vote
+        ):
+            return
+        if self.session.progress.active_count == 0:
+            self._set_publish_status(
+                "Playlista jest pusta — nie ma czego sortować.", WARN
+            )
+            return
+
+        if self._playback_active:
+            self._request_pause(silent=True)
+        self._set_controls_locked(True)
+        self._set_publish_status("Publikowanie: łączenie ze Spotify…", MUTED)
+        self.publish_button.configure(text="Publikowanie…")
+        worker = threading.Thread(target=self._publish_worker, daemon=True)
+        worker.start()
+
+    def _publish_worker(self) -> None:
+        def on_progress(done: int, total: int) -> None:
+            self._publish_queue.put(("progress", done, total))
+
+        try:
+            result = self.publisher.publish(progress_callback=on_progress)
+            self._publish_queue.put(("done", result))
+        except PublishError as exc:
+            self._publish_queue.put(("error", exc.message))
+        except Exception as exc:
+            self._publish_queue.put(
+                ("error", f"Nie udało się opublikować kolejności: {exc}")
+            )
+
+    def _drain_publish_results(self) -> None:
+        while True:
+            try:
+                event = self._publish_queue.get_nowait()
+            except queue.Empty:
+                break
+            kind = event[0]
+            if kind == "progress":
+                _, done, total = event
+                if total > 0:
+                    self._set_publish_status(
+                        f"Publikowanie: przesunięto {done}/{total} pozycji…", MUTED
+                    )
+                    self.publish_button.configure(
+                        text=f"Publikowanie… {done}/{total}"
+                    )
+                else:
+                    self._set_publish_status(
+                        "Publikowanie: kolejność już aktualna — weryfikuję…", MUTED
+                    )
+                    self.publish_button.configure(text="Publikowanie…")
+            elif kind == "done":
+                self._finish_publish(result=event[1], error_message=None)
+            elif kind == "error":
+                self._finish_publish(result=None, error_message=event[1])
+
+    def _finish_publish(
+        self,
+        result: Optional[PublishResult],
+        error_message: Optional[str],
+    ) -> None:
+        if error_message is None:
+            # Po udanej publikacji przycisk zostaje zablokowany do nastepnego glosu.
+            self._publish_waiting_for_vote = True
+        self._set_controls_locked(False)
+        self.session.reload()
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+        self._update_controls()
+
+        if error_message is not None:
+            self._set_publish_status(f"Błąd publikacji: {error_message}", WARN)
+            return
+        if result is None:
+            return
+        if result.verified:
+            summary = (
+                f"Opublikowano posortowaną kolejność: {result.total_items} pozycji, "
+                f"{result.operations} przesunięć."
+            )
+            notes = []
+            changes = describe_sync_changes(result.sync)
+            if changes:
+                notes.append(
+                    f"przed publikacją wykryto zmiany playlisty ({changes}) — "
+                    "nowe utwory dostały 1500 ELO, a kolejność przeliczono"
+                )
+            during = describe_sync_changes(result.readback_sync)
+            if during:
+                notes.append(
+                    f"w trakcie publikacji playlista zmieniła się na Spotify ({during}) — "
+                    "lokalny stan zsynchronizowano z odczytanym"
+                )
+            text = f"✓ {summary}"
+            if notes:
+                text += " " + " • ".join(notes) + "."
+            self._set_publish_status(text, ACCENT)
+        else:
+            if result.first_mismatch_index is not None:
+                index = result.first_mismatch_index
+                expected = (
+                    f"„{result.expected_title}”" if result.expected_title else "—"
+                )
+                actual = f"„{result.actual_title}”" if result.actual_title else "—"
+                where = (
+                    f"pierwsza różnica na pozycji {index + 1}: "
+                    f"oczekiwano {expected}, jest {actual}"
+                )
+            else:
+                where = "liczba pozycji różni się od oczekiwanej"
+            summary = (
+                f"Kolejność na Spotify nie zgadza się z oczekiwaną ({where}). "
+                "Playlista mogła zostać zmieniona w trakcie publikacji. "
+                "Lokalny stan zsynchronizowano z odczytem — spróbuj ponownie."
+            )
+            during = describe_sync_changes(result.readback_sync)
+            extra = f" Wykryte zmiany playlisty: {during}." if during else ""
+            self._set_publish_status(f"⚠ {summary}{extra}", WARN)
+
+    # -- renderowanie i glosy ---------------------------------------------
+
+    def _fit_title(self, title: str) -> str:
+        return fit_title_lines(
+            title,
+            TITLE_WRAP_PX,
+            self._title_font.measure,
+            max_lines=TITLE_MAX_LINES,
+            ellipsis=TITLE_ELLIPSIS,
+        )
+
+    def _render_pair(self, left, right) -> None:
+        self._render_card("left", left)
+        self._render_card("right", right)
+
+    def _render_card(self, side: str, track) -> None:
+        card = self.cards[side]
+        arrow = "◀" if side == "left" else "▶"
+        key_hint = "←" if side == "left" else "→"
+
+        if track is None:
+            card["title"].configure(text="—")
+            card["artist"].configure(text="")
+            card["meta"].configure(text="")
+            card["button"].configure(
+                text=f"{arrow}  Wybieram ({key_hint})", state="disabled"
+            )
+            card["play0"].configure(state="disabled")
+            card["play1"].configure(state="disabled")
+            self._load_cover(side, None)
+            return
+
+        card["title"].configure(text=self._fit_title(track.name))
+        card["artist"].configure(text=track.artists or "Nieznany artysta")
+        meta = format_duration(track.duration_ms)
+        if track.is_local:
+            meta = "PLIK LOKALNY" + (f" • {meta}" if track.duration_ms else "")
+        card["meta"].configure(text=meta)
+        card["button"].configure(
+            text=f"{arrow}  Wybieram ({key_hint})", state="normal"
+        )
+        playable = (
+            self.playback is not None
+            and not track.is_local
+            and bool(track.uri)
+        )
+        card["play0"].configure(state="normal" if playable else "disabled")
+        can_seek_1m = track.duration_ms <= 0 or track.duration_ms >= 75000
+        card["play1"].configure(
+            state="normal" if (playable and can_seek_1m) else "disabled"
+        )
+        self._load_cover(side, track)
+
+    def _vote(self, side: str) -> None:
+        if self._publishing:
+            return
+        if self.session.left is None or self.session.right is None:
+            return
+        now = time.monotonic()
+        if now - self._last_vote_ts < 0.15:
+            return
+        self._last_vote_ts = now
+
+        try:
+            result = self.session.record_vote(side)
+        except Exception as exc:
+            messagebox.showerror(
+                "Błąd zapisu",
+                f"Nie udało się zapisać wyboru:\n{exc}",
+                parent=self.root,
+            )
+            return
+
+        if self._playback_active:
+            self._request_pause(silent=True)
+        self._publish_waiting_for_vote = False
+        if self.reset_status_var.get():
+            # Powiadomienie o resecie znika po nastepnym udanym porownaniu.
+            self._set_reset_status("", MUTED)
+        self._ranking_highlights = {
+            result.winner_key: ACCENT,
+            result.loser_key: LOSS,
+        }
+
+        self.last_vote_var.set(
+            f"Ostatni wybór: wygrywa {result.winner_name}  "
+            f"({result.winner_rating_before:.1f} → {result.winner_rating_after:.1f} ELO)"
+            f"  •  przegrywa {result.loser_name}  "
+            f"({result.loser_rating_before:.1f} → {result.loser_rating_after:.1f} ELO)"
+        )
+        self._render_pair(result.left, result.right)
+        self._render_ranking()
+        self._update_controls()
+
+    def _update_controls(self) -> None:
+        progress = self.session.progress
+        min_games = self.session.elo_config.min_games
+        percent = max(0.0, min(100.0, float(progress.percent)))
+
+        self.progress_var.set(percent)
+        self.percent_var.set(f"{percent:.0f}%")
+        self.progress_text_var.set(
+            f"Postęp: utwory z min. {min_games} grami: "
+            f"{progress.ready_count}/{progress.active_count} • "
+            f"min. gier: {progress.games_floor}"
+        )
+
+        if progress.active_count < 2:
+            self.ready_text_var.set(
+                "Za mało utworów do porównania (potrzebne co najmniej 2)."
+            )
+            self.ready_label.configure(fg=WARN)
+        elif progress.ready:
+            self.ready_text_var.set(
+                "✓ Gotowe do sortowania! Możesz porównywać dalej, "
+                "aby doprecyzować wyniki."
+            )
+            self.ready_label.configure(fg=ACCENT)
+        else:
+            self.ready_text_var.set(
+                "Zbieranie porównań — wybierz utwór, który bardziej Ci się podoba."
+            )
+            self.ready_label.configure(fg=TEXT)
+
+        self.stats_text_var.set(
+            f"Porównania: {progress.votes} • aktywne utwory: {progress.active_count}"
+        )
+        self.header_stats_var.set(
+            f"ID playlisty: {self.session.playlist_id} • "
+            f"{progress.active_count} aktywnych utworów • "
+            f"{progress.votes} porównań"
+        )
+        self._update_publish_button()
+
+    def _on_close(self) -> None:
+        if self._publishing:
+            self._set_publish_status(
+                "Publikowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
+                WARN,
+            )
+            return
+        self.root.destroy()

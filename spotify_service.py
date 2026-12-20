@@ -1,0 +1,381 @@
+"""Klient Spotify: autoryzacja, pobieranie playlisty, playback (publikacja w F5)."""
+
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+import spotipy
+from spotipy.exceptions import SpotifyException
+from spotipy.oauth2 import SpotifyOAuth
+
+from models import PlaylistData, PlaylistItem
+from playback import Device, PlaybackError
+from publisher import PublishError
+
+
+def _join_artists(artists: Any) -> str:
+    if not isinstance(artists, (list, tuple)):
+        return ""
+    names = []
+    for artist in artists:
+        if isinstance(artist, Mapping):
+            name = artist.get("name")
+            if name:
+                names.append(str(name))
+    return ", ".join(names)
+
+
+def _first_image(images: Any) -> Optional[str]:
+    if not isinstance(images, list):
+        return None
+    for image in images:
+        if isinstance(image, Mapping) and image.get("url"):
+            return str(image["url"])
+    return None
+
+
+def _pick_image(track: Mapping[str, Any]) -> Optional[str]:
+    album = track.get("album")
+    if isinstance(album, Mapping):
+        url = _first_image(album.get("images"))
+        if url:
+            return url
+    # Odcinki podcastow i lokalne pliki (Spotify reprezentuje je jako odcinki
+    # prywatnego show "Local Files") maja wlasne `images` oraz `show.images`.
+    url = _first_image(track.get("images"))
+    if url:
+        return url
+    show = track.get("show")
+    if isinstance(show, Mapping):
+        return _first_image(show.get("images"))
+    return None
+
+
+def _is_episode(track: Mapping[str, Any]) -> bool:
+    return track.get("type") == "episode" or str(track.get("uri") or "").startswith(
+        "spotify:episode:"
+    )
+
+
+def _resolve_artists(track: Mapping[str, Any]) -> str:
+    artists = _join_artists(track.get("artists"))
+    if artists:
+        return artists
+    # Odcinki nie maja pola `artists` — zamiast "Nieznany artysta" pokazujemy
+    # nazwe show (dla lokalnych plikow to "Local Files"), a w braku nazwy wydawce.
+    if _is_episode(track):
+        show = track.get("show")
+        if isinstance(show, Mapping):
+            label = show.get("name") or show.get("publisher")
+            if label:
+                return str(label)
+    return "Nieznany artysta"
+
+
+def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
+    """Zamienia surowe elementy playlisty Spotify na PlaylistItem.
+
+    Obsluguje zarowno stary format (`track`), nowy (`item`), jak i brak danych
+    (niedostepny utwor). Duplikaty po logicznym kluczu (ID utworu / URI lokalnego
+    pliku) dostaja wspolny `track_key`; pierwsze wystapienie jest primary,
+    kolejne maja `is_duplicate=True`.
+    """
+    result: List[PlaylistItem] = []
+    occurrences: Dict[str, int] = {}
+
+    for position, raw in enumerate(raw_items):
+        wrapper = raw if isinstance(raw, Mapping) else {}
+        track = wrapper.get("track")
+        if not isinstance(track, Mapping):
+            track = wrapper.get("item")
+        if not isinstance(track, Mapping):
+            if any(key in wrapper for key in ("uri", "name", "id", "is_local")):
+                track = wrapper
+            else:
+                track = None
+
+        if track is None:
+            track_key = f"unavailable:{position}"
+            occurrences[track_key] = 1
+            result.append(
+                PlaylistItem(
+                    item_key=f"{track_key}#1",
+                    position=position,
+                    track_key=track_key,
+                    track_id=None,
+                    uri=None,
+                    name="(niedostępny utwór)",
+                    artists="",
+                    image_url=None,
+                    duration_ms=0,
+                    is_local=False,
+                    is_duplicate=False,
+                )
+            )
+            continue
+
+        is_local = bool(track.get("is_local") or wrapper.get("is_local"))
+        track_id = track.get("id")
+        uri = track.get("uri")
+
+        if is_local:
+            track_key = "local:" + str(uri or f"position:{position}")
+        elif track_id:
+            track_key = str(track_id)
+        elif uri:
+            track_key = "uri:" + str(uri)
+        else:
+            track_key = f"unknown:{position}"
+
+        count = occurrences.get(track_key, 0) + 1
+        occurrences[track_key] = count
+
+        name = str(track.get("name") or "(bez tytułu)")
+        artists = _resolve_artists(track)
+        # Klasyczne pliki lokalne (`is_local=True`) nigdy nie maja okladki.
+        image_url = None if is_local else _pick_image(track)
+        try:
+            duration_ms = int(track.get("duration_ms") or 0)
+        except (TypeError, ValueError):
+            duration_ms = 0
+
+        result.append(
+            PlaylistItem(
+                item_key=f"{track_key}#{count}",
+                position=position,
+                track_key=track_key,
+                track_id=str(track_id) if track_id else None,
+                uri=str(uri) if uri else None,
+                name=name,
+                artists=artists,
+                image_url=image_url,
+                duration_ms=duration_ms,
+                is_local=is_local,
+                is_duplicate=count > 1,
+            )
+        )
+
+    return result
+
+
+def translate_playback_error(exc: SpotifyException) -> PlaybackError:
+    """Zamienia wyjatek spotipy na PlaybackError z czytelnym komunikatem."""
+    reason = str(getattr(exc, "reason", "") or "").upper()
+    raw_msg = str(getattr(exc, "msg", "") or "")
+    message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
+    details = f"{message} {getattr(exc, 'reason', '') or ''}".lower()
+
+    if reason == "PREMIUM_REQUIRED" or "premium" in details:
+        return PlaybackError(
+            "Odtwarzanie z aplikacji wymaga konta Spotify Premium.",
+            "premium_required",
+        )
+    if (
+        reason in ("NO_ACTIVE_DEVICE", "DEVICE_NOT_FOUND")
+        or "no active device" in details
+        or "device not found" in details
+    ):
+        return PlaybackError(
+            "Nie znaleziono aktywnego urządzenia Spotify. Otwórz aplikację Spotify "
+            "na telefonie lub komputerze i spróbuj ponownie.",
+            "device",
+        )
+    if exc.http_status == 401:
+        return PlaybackError(
+            "Autoryzacja Spotify wygasła lub jest niepełna — uruchom aplikację ponownie.",
+            "auth",
+        )
+    if exc.http_status == 429:
+        return PlaybackError(
+            "Spotify chwilowo ograniczyło liczbę zapytań — odczekaj chwilę i spróbuj ponownie.",
+            "rate_limit",
+        )
+    if "restriction" in details or "restricted" in details:
+        return PlaybackError(
+            "Spotify odrzuciło odtwarzanie (utwór niedostępny lub ograniczenie "
+            "urządzenia/konta).",
+            "restricted",
+        )
+    if exc.http_status == 403:
+        return PlaybackError(
+            "Spotify odmówiło odtwarzania (sprawdź konto Premium i dostępność utworu).",
+            "forbidden",
+        )
+    if message:
+        return PlaybackError(
+            f"Spotify odrzuciło operację odtwarzania: {message}",
+            "unknown",
+        )
+    return PlaybackError(
+        f"Nie udało się wykonać operacji odtwarzania (HTTP {exc.http_status}).",
+        "unknown",
+    )
+
+
+def translate_publish_error(exc: SpotifyException) -> PublishError:
+    """Zamienia wyjatek spotipy przy zmianie kolejnosci na PublishError."""
+    reason = str(getattr(exc, "reason", "") or "")
+    raw_msg = str(getattr(exc, "msg", "") or "")
+    message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
+    details = f"{message} {reason}".lower()
+
+    if exc.http_status == 401:
+        return PublishError(
+            "Autoryzacja Spotify wygasła lub jest niepełna — uruchom aplikację ponownie.",
+            "auth",
+        )
+    if exc.http_status == 403:
+        if "scope" in details:
+            return PublishError(
+                "Brak uprawnień do modyfikacji playlisty. Sprawdź, czy SCOPE_MASTER w .env "
+                "zawiera playlist-modify-public i playlist-modify-private, usuń "
+                "data/oauth_cache i zaloguj się ponownie.",
+                "scope",
+            )
+        return PublishError(
+            "Spotify odmówiło zmiany kolejności playlisty (brak uprawnień do edycji "
+            "tej playlisty).",
+            "forbidden",
+        )
+    if exc.http_status == 404:
+        return PublishError(
+            "Nie znaleziono playlisty na Spotify (sprawdź PLAYLIST_ID).",
+            "not_found",
+        )
+    if "snapshot" in details:
+        return PublishError(
+            "Playlista zmieniła się w trakcie publikacji (nieaktualny snapshot) — "
+            "spróbuj ponownie.",
+            "snapshot",
+        )
+    if exc.http_status == 429:
+        return PublishError(
+            "Spotify chwilowo ograniczyło liczbę zapytań — odczekaj chwilę i spróbuj ponownie.",
+            "rate_limit",
+        )
+    if message:
+        return PublishError(
+            f"Spotify odrzuciło zmianę kolejności: {message}",
+            "unknown",
+        )
+    return PublishError(
+        f"Nie udało się zmienić kolejności playlisty (HTTP {exc.http_status}).",
+        "unknown",
+    )
+
+
+class SpotifyService:
+    def __init__(self, client_id: str, client_secret: str, redirect_uri: str, scope: str, cache_path):
+        self._auth = SpotifyOAuth(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=redirect_uri,
+            scope=scope,
+            cache_path=str(cache_path),
+            open_browser=True,
+        )
+        self._client = spotipy.Spotify(auth_manager=self._auth)
+
+    def fetch_playlist(self, playlist_id: str) -> PlaylistData:
+        """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja)."""
+        meta = self._client.playlist(playlist_id)
+        name = str(meta.get("name") or playlist_id)
+        snapshot_id = meta.get("snapshot_id")
+
+        raw_items: List[Any] = []
+        page = self._client.playlist_items(
+            playlist_id,
+            limit=100,
+            offset=0,
+            additional_types=("track", "episode"),
+        )
+        while page:
+            raw_items.extend(page.get("items") or [])
+            next_url = page.get("next")
+            if not next_url:
+                break
+            page = self._client.next(page)
+
+        items = tuple(build_playlist_items(raw_items))
+        return PlaylistData(
+            playlist_id=playlist_id,
+            name=name,
+            snapshot_id=str(snapshot_id) if snapshot_id else None,
+            items=items,
+        )
+
+    # -- playback ----------------------------------------------------------
+
+    def get_devices(self) -> List[Device]:
+        """Lista urzadzen Spotify uzytkownika (bez zablokowanych pol)."""
+        try:
+            payload = self._client.devices() or {}
+        except SpotifyException as exc:
+            raise translate_playback_error(exc) from exc
+
+        raw_devices = payload.get("devices") if isinstance(payload, Mapping) else None
+        result: List[Device] = []
+        for raw in raw_devices or []:
+            if not isinstance(raw, Mapping):
+                continue
+            device_id = raw.get("id")
+            if not device_id:
+                continue
+            result.append(
+                Device(
+                    id=str(device_id),
+                    name=str(raw.get("name") or "Urządzenie Spotify"),
+                    type=str(raw.get("type") or ""),
+                    is_active=bool(raw.get("is_active")),
+                    is_restricted=bool(raw.get("is_restricted", False)),
+                )
+            )
+        return result
+
+    def play_track(
+        self,
+        playlist_id: str,
+        track_uri: str,
+        device_id: Optional[str],
+        position_ms: int = 0,
+    ) -> None:
+        """Odtwarza utwor w kontekscie playlisty od podanej pozycji."""
+        try:
+            self._client.start_playback(
+                device_id=device_id,
+                context_uri=f"spotify:playlist:{playlist_id}",
+                offset={"uri": track_uri},
+                position_ms=int(position_ms),
+            )
+        except SpotifyException as exc:
+            raise translate_playback_error(exc) from exc
+
+    def pause_playback(self, device_id: Optional[str] = None) -> None:
+        try:
+            self._client.pause_playback(device_id=device_id)
+        except SpotifyException as exc:
+            raise translate_playback_error(exc) from exc
+
+    # -- publikacja --------------------------------------------------------
+
+    def reorder_playlist_items(
+        self,
+        playlist_id: str,
+        range_start: int,
+        insert_before: int,
+        range_length: int = 1,
+        snapshot_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Przesuwa fragment playlisty; zwraca nowy snapshot_id (jesli jest)."""
+        try:
+            response = self._client.playlist_reorder_items(
+                playlist_id,
+                range_start=int(range_start),
+                insert_before=int(insert_before),
+                range_length=int(range_length),
+                snapshot_id=snapshot_id,
+            )
+        except SpotifyException as exc:
+            raise translate_publish_error(exc) from exc
+        if isinstance(response, Mapping):
+            new_snapshot = response.get("snapshot_id")
+            return str(new_snapshot) if new_snapshot else None
+        return None
