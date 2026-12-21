@@ -9,6 +9,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from elo import EloUpdate
 from models import PlaylistData, PlaylistItem, Rating, SyncResult
+from seeding import position_ratings
 
 _PAIR_SEP = "\t"
 _SQL_CHUNK = 400
@@ -18,7 +19,8 @@ CREATE TABLE IF NOT EXISTS playlists (
     playlist_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     snapshot_id TEXT,
-    last_synced_at TEXT
+    last_synced_at TEXT,
+    rating_mode TEXT NOT NULL DEFAULT 'default'
 );
 
 CREATE TABLE IF NOT EXISTS ratings (
@@ -299,7 +301,8 @@ class Repository:
     @_synchronized
     def get_playlist(self, playlist_id: str) -> Optional[Dict[str, Optional[str]]]:
         row = self.conn.execute(
-            "SELECT playlist_id, name, snapshot_id, last_synced_at FROM playlists WHERE playlist_id = ?",
+            "SELECT playlist_id, name, snapshot_id, last_synced_at, rating_mode "
+            "FROM playlists WHERE playlist_id = ?",
             (playlist_id,),
         ).fetchone()
         if row is None:
@@ -309,6 +312,7 @@ class Repository:
             "name": row["name"],
             "snapshot_id": row["snapshot_id"],
             "last_synced_at": row["last_synced_at"],
+            "rating_mode": row["rating_mode"] or "default",
         }
 
     @_synchronized
@@ -555,6 +559,119 @@ class Repository:
             dest.close()
         return target
 
+    def _primary_rows_for_reset(self, playlist_id: str):
+        rows = self.conn.execute(
+            """
+            SELECT track_key, track_id, uri, name, artists, image_url,
+                   duration_ms, is_local, position
+            FROM playlist_items
+            WHERE playlist_id = ?
+            ORDER BY position ASC, item_key ASC
+            """,
+            (playlist_id,),
+        ).fetchall()
+        primaries = {}
+        for row in rows:
+            primaries.setdefault(row["track_key"], row)
+        return list(primaries.values())
+
+    def _recording_mode(self, playlist_id: str) -> str:
+        row = self.conn.execute(
+            "SELECT rating_mode FROM playlists WHERE playlist_id = ?",
+            (playlist_id,),
+        ).fetchone()
+        if row is not None and row["rating_mode"] == "presorted":
+            return "presorted"
+        return "default"
+
+    def _rebuild_ratings(
+        self,
+        playlist_id: str,
+        rows,
+        mode: str,
+        initial_rating: float,
+        now: str,
+    ) -> None:
+        ordered_keys = [row["track_key"] for row in rows]
+        if mode == "presorted":
+            seeds = position_ratings(ordered_keys, initial_rating)
+        else:
+            value = float(initial_rating)
+            seeds = {key: value for key in ordered_keys}
+
+        self.conn.execute(
+            "DELETE FROM comparisons WHERE playlist_id = ?", (playlist_id,)
+        )
+        self.conn.execute(
+            "DELETE FROM ratings WHERE playlist_id = ?", (playlist_id,)
+        )
+        for row in rows:
+            self.conn.execute(
+                """
+                INSERT INTO ratings (
+                    track_key, track_id, uri, name, artists, image_url,
+                    duration_ms, is_local, rating, games, wins, losses,
+                    active, first_seen_at, last_seen_at, playlist_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?)
+                """,
+                (
+                    row["track_key"],
+                    row["track_id"],
+                    row["uri"],
+                    row["name"],
+                    row["artists"],
+                    row["image_url"],
+                    int(row["duration_ms"]),
+                    int(row["is_local"]),
+                    float(seeds[row["track_key"]]),
+                    now,
+                    now,
+                    playlist_id,
+                ),
+            )
+
+    @_synchronized
+    def get_playlist_rating_mode(self, playlist_id: str) -> str:
+        """Zwraca zapisany tryb startowy playlisty: 'default' albo 'presorted'."""
+        return self._recording_mode(playlist_id)
+
+    @_synchronized
+    def initialize_playlist_ratings(
+        self,
+        playlist_id: str,
+        presorted: bool,
+        initial_rating: float = 1500.0,
+    ) -> int:
+        """Ustawia startowe ratingi swiezo wybranej playlisty (F9/F11).
+
+        Dozwolone tylko, gdy playlista nie ma historii porownan. Zapisuje tryb
+        startowy (`rating_mode`) i odtwarza ratingi primary z `playlist_items`:
+        `presorted=True` -> seed z pozycji (F9), `False` -> `initial_rating`.
+        """
+        now = utc_now_iso()
+        with self.conn:
+            count_row = self.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM comparisons WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()
+            if int(count_row["cnt"]) > 0:
+                raise ValueError(
+                    "Playlista ma historie porownan - nie mozna nadpisac ratingow startowych."
+                )
+            rows = self._primary_rows_for_reset(playlist_id)
+            mode = "presorted" if presorted else "default"
+            cur = self.conn.execute(
+                "UPDATE playlists SET rating_mode = ? WHERE playlist_id = ?",
+                (mode, playlist_id),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(f"Brak playlisty w bazie: {playlist_id}")
+            self._rebuild_ratings(
+                playlist_id, rows, mode, float(initial_rating), now
+            )
+        return len(rows)
+
     @_synchronized
     def reset_ratings(
         self, playlist_id: str, initial_rating: float = 1500.0
@@ -563,58 +680,19 @@ class Repository:
 
         W jednej transakcji: czysci `comparisons` i `ratings` dla `playlist_id`,
         po czym odtwarza ratingi wylacznie dla aktualnie zapisanych primary
-        (`playlist_items`) z `initial_rating`, 0 gier/zwyciestw/porazek.
-        Nie rusza innych playlist, `settings` ani `playlist_items`.
+        (`playlist_items`) wg zapisanego trybu startowego: `presorted` -> seed
+        z aktualnej kolejnosci (F9), `default` -> `initial_rating`.
+        Nie rusza innych playlist, `settings`, `playlist_items` ani trybu.
         Zwraca liczbe aktywnych utworow (primary) po resecie.
         """
         now = utc_now_iso()
         with self.conn:
-            rows = self.conn.execute(
-                """
-                SELECT track_key, track_id, uri, name, artists, image_url,
-                       duration_ms, is_local, position
-                FROM playlist_items
-                WHERE playlist_id = ?
-                ORDER BY position ASC, item_key ASC
-                """,
-                (playlist_id,),
-            ).fetchall()
-            primaries = {}
-            for row in rows:
-                primaries.setdefault(row["track_key"], row)
-
-            self.conn.execute(
-                "DELETE FROM comparisons WHERE playlist_id = ?", (playlist_id,)
+            mode = self._recording_mode(playlist_id)
+            rows = self._primary_rows_for_reset(playlist_id)
+            self._rebuild_ratings(
+                playlist_id, rows, mode, float(initial_rating), now
             )
-            self.conn.execute(
-                "DELETE FROM ratings WHERE playlist_id = ?", (playlist_id,)
-            )
-            for row in primaries.values():
-                self.conn.execute(
-                    """
-                    INSERT INTO ratings (
-                        track_key, track_id, uri, name, artists, image_url,
-                        duration_ms, is_local, rating, games, wins, losses,
-                        active, first_seen_at, last_seen_at, playlist_id
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?)
-                    """,
-                    (
-                        row["track_key"],
-                        row["track_id"],
-                        row["uri"],
-                        row["name"],
-                        row["artists"],
-                        row["image_url"],
-                        int(row["duration_ms"]),
-                        int(row["is_local"]),
-                        float(initial_rating),
-                        now,
-                        now,
-                        playlist_id,
-                    ),
-                )
-        return len(primaries)
+        return len(rows)
 
     # -- settings ----------------------------------------------------------
 
@@ -635,9 +713,37 @@ class Repository:
             )
 
     @_synchronized
+    def delete_setting(self, key: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+    @_synchronized
     def get_last_device_id(self) -> Optional[str]:
         return self.get_setting("last_device_id")
 
     @_synchronized
     def set_last_device_id(self, device_id: str) -> None:
         self.set_setting("last_device_id", device_id)
+
+    # -- wybor playlisty (F11) ---------------------------------------------
+
+    @_synchronized
+    def get_last_playlist_id(self) -> Optional[str]:
+        value = self.get_setting("last_playlist_id")
+        return value or None
+
+    @_synchronized
+    def set_last_playlist_id(self, playlist_id: str) -> None:
+        self.set_setting("last_playlist_id", playlist_id)
+
+    @_synchronized
+    def get_auto_open_playlist_id(self) -> Optional[str]:
+        value = self.get_setting("auto_open_playlist_id")
+        return value or None
+
+    @_synchronized
+    def set_auto_open_playlist_id(self, playlist_id: Optional[str]) -> None:
+        if playlist_id:
+            self.set_setting("auto_open_playlist_id", playlist_id)
+        else:
+            self.delete_setting("auto_open_playlist_id")

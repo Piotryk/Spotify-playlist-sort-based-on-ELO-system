@@ -45,6 +45,7 @@ class RestartResult:
     track_count: int
     backup_path: Optional[Path]
     progress: Progress
+    rating_mode: str = "default"
 
 
 class SortSession:
@@ -79,9 +80,12 @@ class SortSession:
     def restart(self, backup_dir=None) -> RestartResult:
         """Kopia bazy -> calkowity reset ratingow biezacej playlisty -> reload.
 
-        Po resecie wszystkie aktywne primary maja `initial_rating` (domyslnie
-        1500) i 0 gier; postep sesji zaczyna sie od zera.
+        Po resecie aktywne primary dostaja ratingi wg zapisanego trybu
+        startowego playlisty: `default` -> `initial_rating` (domyslnie 1500),
+        `presorted` -> ponowny seed z aktualnej kolejnosci playlisty (F9).
+        Licznik gier i postep sesji zaczynaja sie od zera.
         """
+        rating_mode = self.repo.get_playlist_rating_mode(self.playlist_id)
         backup_path = self.repo.backup_database(backup_dir)
         track_count = self.repo.reset_ratings(
             self.playlist_id, self.elo_config.initial_rating
@@ -91,6 +95,7 @@ class SortSession:
             track_count=track_count,
             backup_path=backup_path,
             progress=self.progress,
+            rating_mode=rating_mode,
         )
 
     def _compute_progress(self) -> Progress:

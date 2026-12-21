@@ -212,5 +212,95 @@ class PlaylistParsingTest(unittest.TestCase):
         self.assertEqual(items[1].image_url, "http://img/track")
 
 
+from spotify_service import SpotifyService, build_playlist_summaries, translate_fetch_error
+
+
+class FakeLibraryClient:
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def current_user_playlists(self, limit, offset):
+        self.calls.append(("first", limit, offset))
+        return self.pages[0]
+
+    def next(self, page):
+        self.calls.append(("next",))
+        index = self.pages.index(page) + 1
+        return self.pages[index] if index < len(self.pages) else None
+
+
+class PlaylistSummaryParsingTest(unittest.TestCase):
+    def test_parses_name_count_owner_and_cover(self):
+        raw = [
+            {
+                "id": "PL1",
+                "name": "Moja lista",
+                "tracks": {"total": 42},
+                "owner": {"display_name": "Piotr", "id": "piotr"},
+                "images": [{"url": "http://img/big"}, {"url": "http://img/small"}],
+            },
+            {
+                "id": "PL2",
+                "name": "",
+                "tracks": {"total": "7"},
+                "owner": {"id": "other"},
+                "images": [],
+            },
+        ]
+        summaries = build_playlist_summaries(raw)
+        self.assertEqual(len(summaries), 2)
+        first, second = summaries
+        self.assertEqual(first.playlist_id, "PL1")
+        self.assertEqual(first.name, "Moja lista")
+        self.assertEqual(first.track_count, 42)
+        self.assertEqual(first.owner, "Piotr")
+        self.assertEqual(first.image_url, "http://img/big")
+        self.assertEqual(second.playlist_id, "PL2")
+        self.assertEqual(second.name, "PL2")
+        self.assertEqual(second.track_count, 7)
+        self.assertEqual(second.owner, "other")
+        self.assertIsNone(second.image_url)
+
+    def test_missing_fields_and_invalid_items_are_tolerated(self):
+        add = {
+            "id": "PL_ADD",
+            "name": "Discover",
+            "items": {"total": 10},
+            "owner": {"display_name": "Spotify"},
+        }
+        summaries = build_playlist_summaries(
+            [None, "junk", {"name": "no id"}, add]
+        )
+        self.assertEqual(len(summaries), 1)
+        summary = summaries[0]
+        self.assertEqual(summary.playlist_id, "PL_ADD")
+        self.assertEqual(summary.track_count, 10)
+        self.assertIsNone(summary.image_url)
+
+    def test_service_paginates_playlists(self):
+        page1 = {
+            "items": [{"id": "PL1", "name": "Pierwsza", "tracks": {"total": 2}}],
+            "next": "http://next",
+        }
+        page2 = {
+            "items": [{"id": "PL2", "name": "Druga", "tracks": {"total": 3}}],
+            "next": None,
+        }
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = FakeLibraryClient([page1, page2])
+        result = service.list_user_playlists()
+        self.assertEqual([p.playlist_id for p in result], ["PL1", "PL2"])
+        self.assertEqual(service._client.calls, [("first", 50, 0), ("next",)])
+
+    def test_translate_fetch_errors(self):
+        from spotipy.exceptions import SpotifyException
+
+        self.assertIn("Autoryzacja", translate_fetch_error(SpotifyException(401, -1, "x")))
+        self.assertIn("Nie znaleziono", translate_fetch_error(SpotifyException(404, -1, "x")))
+        self.assertIn("ograniczy", translate_fetch_error(SpotifyException(429, -1, "x")))
+        self.assertIn("HTTP 500", translate_fetch_error(SpotifyException(500, -1, "")))
+
+
 if __name__ == "__main__":
     unittest.main()

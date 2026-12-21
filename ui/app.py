@@ -7,13 +7,14 @@ import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from covers import CoverCache
 from playback import PlaybackController, PlaybackError
 from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
+from seeding import position_offsets
 from sorter import SortSession
 
 BASE_BG = "#121212"
@@ -82,12 +83,26 @@ def format_reset_success(
     initial_rating: float,
     backup_path,
     timestamp: Optional[str] = None,
+    rating_mode: str = "default",
 ) -> str:
-    """Komunikat po udanym resecie: godzina na poczatku, liczba utworow i kopia."""
+    """Komunikat po udanym resecie: godzina, liczba utworow, tryb startowy i kopia."""
     stamp = time.strftime("%H:%M") if timestamp is None else str(timestamp)
     backup = str(backup_path) if backup_path else "—"
+    count = int(track_count)
+    if rating_mode == "presorted":
+        if count > 0:
+            offsets = position_offsets(count)
+            top = float(initial_rating) + offsets[0]
+            bottom = float(initial_rating) + offsets[-1]
+            detail = f"wg kolejności startowej ({top:.0f}–{bottom:.0f} ELO)"
+        else:
+            detail = "wg kolejności startowej"
+        return (
+            f"[{stamp}] Zresetowano ratingi: {count} utworów {detail}. "
+            f"Kopia bazy: {backup}"
+        )
     return (
-        f"[{stamp}] Zresetowano ratingi: {int(track_count)} utworów po "
+        f"[{stamp}] Zresetowano ratingi: {count} utworów po "
         f"{float(initial_rating):.0f} ELO. Kopia bazy: {backup}"
     )
 
@@ -282,6 +297,8 @@ class SortApp:
         publisher: Optional[Publisher] = None,
         img_size: int = 300,
         backup_dir: Optional[Path] = None,
+        on_back: Optional[Callable[[], None]] = None,
+        manage_window: bool = True,
     ):
         self.root = root
         self.session = session
@@ -291,8 +308,14 @@ class SortApp:
         self.publisher = publisher
         self.img_size = int(img_size)
         self.backup_dir = backup_dir
+        self._on_back_callback = on_back
+        self._manage_window = bool(manage_window)
+        self._shutdown = False
         self.auto_pause_var = tk.BooleanVar(
             master=self.root, value=self._load_auto_pause_preference()
+        )
+        self.auto_open_var = tk.BooleanVar(
+            master=self.root, value=self._load_auto_open_preference()
         )
 
         self.cards: Dict[str, dict] = {}
@@ -338,6 +361,7 @@ class SortApp:
         self.reset_status_var = tk.StringVar(value="")
 
         self._title_font = tkfont.Font(root=self.root, font=FONT_TRACK)
+        self._header_title_font = tkfont.Font(root=self.root, font=FONT_TITLE)
         self._ranking_font = tkfont.Font(root=self.root, font=FONT_RANKING)
         self._ranking_elo_font = tkfont.Font(root=self.root, font=FONT_RANKING_ELO)
         self._small_font = tkfont.Font(root=self.root, font=FONT_SMALL)
@@ -359,6 +383,8 @@ class SortApp:
     def _setup_window(self) -> None:
         self.root.title(f"Spotify Sorter ELO — {self.playlist_name}")
         self.root.configure(bg=BASE_BG)
+        if not self._manage_window:
+            return
         width, height = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)
         y = max(0, (self.root.winfo_screenheight() - height) // 2 - 20)
@@ -519,6 +545,42 @@ class SortApp:
             ],
             foreground=[("disabled", "#666666")],
         )
+        style.configure(
+            "Back.TButton",
+            font=("Segoe UI", 9, "bold"),
+            padding=(10, 5),
+            background="#2b2b2b",
+            foreground=TEXT,
+            borderwidth=0,
+            focuscolor="#2b2b2b",
+        )
+        style.map(
+            "Back.TButton",
+            background=[
+                ("disabled", "#232323"),
+                ("pressed", "#3d3d3d"),
+                ("active", "#363636"),
+            ],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
+            "Choose.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(14, 7),
+            background=ACCENT,
+            foreground="#000000",
+            borderwidth=0,
+            focuscolor=ACCENT,
+        )
+        style.map(
+            "Choose.TButton",
+            background=[
+                ("disabled", "#343434"),
+                ("pressed", ACCENT_PRESSED),
+                ("active", ACCENT_ACTIVE),
+            ],
+            foreground=[("disabled", "#777777")],
+        )
 
     def _make_card(self, parent: tk.Frame, side: str) -> dict:
         frame = tk.Frame(
@@ -615,19 +677,22 @@ class SortApp:
         }
 
     def _build_layout(self) -> None:
-        header = tk.Frame(self.root, bg=BASE_BG)
+        self.container = tk.Frame(self.root, bg=BASE_BG)
+        self.container.pack(fill="both", expand=True)
+        header = tk.Frame(self.container, bg=BASE_BG)
         header.pack(side="top", fill="x", padx=28, pady=(16, 6))
 
         header_left = tk.Frame(header, bg=BASE_BG)
-        header_left.pack(side="left", fill="x", expand=True)
-        tk.Label(
+        self._header_title_text: Optional[str] = None
+        self.title_label = tk.Label(
             header_left,
             text=self.playlist_name,
             font=FONT_TITLE,
             fg=TEXT,
             bg=BASE_BG,
             anchor="w",
-        ).pack(side="top", anchor="w")
+        )
+        self.title_label.pack(side="top", anchor="w")
         tk.Label(
             header_left,
             textvariable=self.header_stats_var,
@@ -636,6 +701,7 @@ class SortApp:
             bg=BASE_BG,
             anchor="w",
         ).pack(side="top", anchor="w", pady=(2, 0))
+        header_left.bind("<Configure>", self._on_header_left_configure)
 
         header_right = tk.Frame(header, bg=BASE_BG)
         header_right.pack(side="right", anchor="ne")
@@ -651,6 +717,30 @@ class SortApp:
         self.playback_status_label.pack(side="top", anchor="e")
         pause_controls = tk.Frame(header_right, bg=BASE_BG)
         pause_controls.pack(side="top", anchor="e", pady=(4, 0))
+        if self._on_back_callback is not None:
+            self.back_button = ttk.Button(
+                pause_controls,
+                text="Powrót do wyboru playlist",
+                style="Back.TButton",
+                command=self._request_back,
+            )
+            self.back_button.pack(side="left", padx=(0, 10))
+            self.auto_open_checkbox = tk.Checkbutton(
+                pause_controls,
+                text="Otwieraj na tej playliście",
+                variable=self.auto_open_var,
+                command=self._save_auto_open_preference,
+                font=FONT_SMALL,
+                fg=MUTED,
+                bg=BASE_BG,
+                activeforeground=TEXT,
+                activebackground=BASE_BG,
+                selectcolor="#2b2b2b",
+                highlightthickness=0,
+                bd=0,
+                padx=4,
+            )
+            self.auto_open_checkbox.pack(side="left", padx=(0, 10))
         self.auto_pause_checkbox = tk.Checkbutton(
             pause_controls,
             text="Auto-pauza",
@@ -674,8 +764,11 @@ class SortApp:
             command=self._pause,
         )
         self.pause_button.pack(side="left")
+        # Prawa strona pakowana pierwsza, zeby przyciski nigdy nie byly ucinane;
+        # lewa strona (z elipsa tytulu) dostaje pozostala szerokosc.
+        header_left.pack(side="left", fill="x", expand=True, padx=(0, 16))
 
-        body = tk.Frame(self.root, bg=BASE_BG)
+        body = tk.Frame(self.container, bg=BASE_BG)
         body.pack(side="top", fill="both", expand=True)
         body.grid_columnconfigure(0, weight=0)
         body.grid_columnconfigure(1, weight=1)
@@ -717,6 +810,19 @@ class SortApp:
         self.draw_button.pack(pady=(12, 0))
         self.cards["right"] = self._make_card(comparison, "right")
         self.cards["right"]["frame"].grid(row=0, column=2, sticky="nsew")
+
+    def _on_header_left_configure(self, event) -> None:
+        width = max(80, int(event.width) - 2)
+        fitted = fit_title_lines(
+            self.playlist_name,
+            width,
+            self._header_title_font.measure,
+            max_lines=1,
+            ellipsis="…",
+        )
+        if fitted != self._header_title_text:
+            self._header_title_text = fitted
+            self.title_label.configure(text=fitted)
 
     def _build_controls(self, parent: tk.Frame) -> tk.Frame:
         """Kompaktowy panel sterowania (postep, akcje, komunikaty) pod kartami.
@@ -1125,7 +1231,8 @@ class SortApp:
             canvas.yview_moveto(0.0)
 
     def _bind_events(self) -> None:
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        if getattr(self, "_manage_window", True):
+            self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind(
             "<Left>", lambda _event: self._run_shortcut(self._vote, "left")
         )
@@ -1264,6 +1371,8 @@ class SortApp:
         self._cover_queue.put((side, generation, track_key, path_str))
 
     def _poll_queues(self) -> None:
+        if self._shutdown:
+            return
         try:
             if not self.root.winfo_exists():
                 return
@@ -1351,6 +1460,54 @@ class SortApp:
     def _save_auto_pause_preference(self) -> None:
         value = "1" if self.auto_pause_var.get() else "0"
         self.session.repo.set_setting("auto_pause_after_vote", value)
+
+    def _load_auto_open_preference(self) -> bool:
+        return self.session.repo.get_auto_open_playlist_id() == self.session.playlist_id
+
+    def _save_auto_open_preference(self) -> None:
+        playlist_id = self.session.playlist_id
+        if self.auto_open_var.get():
+            self.session.repo.set_auto_open_playlist_id(playlist_id)
+        elif self.session.repo.get_auto_open_playlist_id() == playlist_id:
+            self.session.repo.set_auto_open_playlist_id(None)
+
+    def _request_back(self) -> None:
+        if self._publishing:
+            self._set_publish_status(
+                "Publikowanie w toku — poczekaj na zakończenie, zanim wrócisz do wyboru playlist.",
+                WARN,
+            )
+            return
+        if self._on_back_callback is not None:
+            self._on_back_callback()
+
+    def shutdown(self) -> None:
+        """Zatrzymuje petle UI tej instancji i usuwa jej widgety (F11)."""
+        self._shutdown = True
+        if self._poll_job is not None:
+            try:
+                self.root.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        for sequence in (
+            "<Left>",
+            "<Right>",
+            "<Down>",
+            "<space>",
+            "<Shift-Left>",
+            "<Control-Left>",
+            "<Shift-Right>",
+            "<Control-Right>",
+        ):
+            try:
+                self.root.unbind(sequence)
+            except tk.TclError:
+                pass
+        try:
+            self.container.destroy()
+        except tk.TclError:
+            pass
 
     def _play_worker(self, name: str, uri: str, position_ms: int) -> None:
         try:
@@ -1472,10 +1629,20 @@ class SortApp:
     def _reset_ratings(self) -> None:
         if self._publishing:
             return
+        presorted = (
+            self.session.repo.get_playlist_rating_mode(self.session.playlist_id)
+            == "presorted"
+        )
+        reset_rule = (
+            "• Wszystkie aktywne utwory dostaną ratingi wg kolejności startowej "
+            "playlisty (seed pozycyjny F9) i 0 gier.\n"
+            if presorted
+            else "• Wszystkie aktywne utwory dostaną 1500 ELO i 0 gier.\n"
+        )
         confirmed = messagebox.askokcancel(
             "Reset ratingów",
             "Zresetować wszystkie ratingi i historię porównań tej playlisty?\n\n"
-            "• Wszystkie aktywne utwory dostaną 1500 ELO i 0 gier.\n"
+            f"{reset_rule}"
             "• Historia porównań zostanie usunięta (nie da się jej cofnąć).\n"
             "• Przed resetem automatycznie powstanie kopia bazy w data/backups/.\n"
             "• Kolejność playlisty na Spotify pozostanie bez zmian.\n\n"
@@ -1508,6 +1675,7 @@ class SortApp:
                 result.track_count,
                 self.session.elo_config.initial_rating,
                 result.backup_path,
+                rating_mode=result.rating_mode,
             ),
             ACCENT,
         )

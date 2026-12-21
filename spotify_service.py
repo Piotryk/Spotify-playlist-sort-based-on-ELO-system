@@ -6,7 +6,7 @@ import spotipy
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
-from models import PlaylistData, PlaylistItem
+from models import PlaylistData, PlaylistItem, PlaylistSummary
 from playback import Device, PlaybackError
 from publisher import PublishError
 
@@ -156,6 +156,75 @@ def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
     return result
 
 
+def parse_playlist_summary(raw: Any) -> Optional[PlaylistSummary]:
+    """Zamienia surowy obiekt playlisty z API na PlaylistSummary (F11)."""
+    if not isinstance(raw, Mapping):
+        return None
+    playlist_id = raw.get("id")
+    if not playlist_id:
+        return None
+    name = str(raw.get("name") or playlist_id)
+    track_count: Optional[int] = None
+    for container_key in ("tracks", "items"):
+        container = raw.get(container_key)
+        if not isinstance(container, Mapping):
+            continue
+        total = container.get("total")
+        if total is None:
+            continue
+        try:
+            track_count = int(total)
+        except (TypeError, ValueError):
+            track_count = None
+        break
+    owner = ""
+    owner_raw = raw.get("owner")
+    if isinstance(owner_raw, Mapping):
+        owner = str(owner_raw.get("display_name") or owner_raw.get("id") or "")
+    return PlaylistSummary(
+        playlist_id=str(playlist_id),
+        name=name,
+        track_count=track_count,
+        owner=owner,
+        image_url=_first_image(raw.get("images")),
+    )
+
+
+def build_playlist_summaries(raw_items: Sequence[Any]) -> List[PlaylistSummary]:
+    result: List[PlaylistSummary] = []
+    for raw in raw_items:
+        summary = parse_playlist_summary(raw)
+        if summary is not None:
+            result.append(summary)
+    return result
+
+
+def translate_fetch_error(exc: SpotifyException) -> str:
+    """Czytelny komunikat bledu pobierania listy/playlisty z Spotify."""
+    if exc.http_status == 401:
+        return (
+            "Autoryzacja Spotify wygasła lub jest niepełna — uruchom aplikację "
+            "ponownie i zaloguj się."
+        )
+    if exc.http_status == 403:
+        return (
+            "Spotify odmówiło dostępu do playlisty lub listy playlist "
+            "(sprawdź uprawnienia SCOPE_MASTER w .env)."
+        )
+    if exc.http_status == 404:
+        return "Nie znaleziono playlisty na Spotify (mógł zostać usunięty lub zmienił się ID)."
+    if exc.http_status == 429:
+        return (
+            "Spotify chwilowo ograniczyło liczbę zapytań — odczekaj chwilę "
+            "i spróbuj ponownie."
+        )
+    raw_msg = str(getattr(exc, "msg", "") or "")
+    message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
+    if message:
+        return f"Spotify odrzuciło zapytanie: {message}"
+    return f"Nie udało się pobrać danych ze Spotify (HTTP {exc.http_status})."
+
+
 def translate_playback_error(exc: SpotifyException) -> PlaybackError:
     """Zamienia wyjatek spotipy na PlaybackError z czytelnym komunikatem."""
     reason = str(getattr(exc, "reason", "") or "").upper()
@@ -273,6 +342,18 @@ class SpotifyService:
             open_browser=True,
         )
         self._client = spotipy.Spotify(auth_manager=self._auth)
+
+    def list_user_playlists(self) -> List[PlaylistSummary]:
+        """Pobiera wszystkie playlisty uzytkownika (z paginacja, F11)."""
+        summaries: List[PlaylistSummary] = []
+        page = self._client.current_user_playlists(limit=50, offset=0)
+        while page:
+            summaries.extend(build_playlist_summaries(page.get("items") or []))
+            next_url = page.get("next")
+            if not next_url:
+                break
+            page = self._client.next(page)
+        return summaries
 
     def fetch_playlist(self, playlist_id: str) -> PlaylistData:
         """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja)."""

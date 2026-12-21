@@ -9,7 +9,7 @@ def show_startup_error(message: str) -> None:
     try:
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror("SpotifySort ELO — błąd startu", message)
+        messagebox.showerror("SpotifySort ELO - błąd startu", message)
         root.destroy()
     except Exception:
         print(message, file=sys.stderr)
@@ -17,17 +17,18 @@ def show_startup_error(message: str) -> None:
 
 def main() -> int:
     repo = None
+    root = None
     try:
         import config
         from covers import CoverCache
-        from playback import PlaybackController
-        from publisher import Publisher
         from repository import Repository
-        from sorter import SortSession
         from spotify_service import SpotifyService
-        from ui.app import SortApp
+        from ui.application import AppController
     except Exception as exc:
-        show_startup_error(f"Nie udało się załadować konfiguracji lub modułów:\n{type(exc).__name__}: {exc}")
+        show_startup_error(
+            f"Nie udało się załadować konfiguracji lub modułów:\n"
+            f"{type(exc).__name__}: {exc}"
+        )
         return 1
 
     try:
@@ -39,46 +40,27 @@ def main() -> int:
             scope=config.SCOPE_MASTER,
             cache_path=config.OAUTH_CACHE_PATH,
         )
-
-        data = service.fetch_playlist(config.PLAYLIST_ID)
-        sync = repo.sync_playlist(
-            playlist_id=config.PLAYLIST_ID,
-            name=data.name,
-            items=data.items,
-            snapshot_id=data.snapshot_id,
-            initial_rating=config.ELO_CONFIG.initial_rating,
-        )
-        print(
-            f"Zsynchronizowano playlistę '{data.name}': "
-            f"{sync.active_count} aktywnych utworów, {sync.total_items} pozycji, "
-            f"duplikaty: {sync.duplicate_count}, nowe: {len(sync.new_keys)}, "
-            f"usunięte: {len(sync.removed_keys)}"
-        )
-
-        session = SortSession(repo, config.PLAYLIST_ID, elo_config=config.ELO_CONFIG)
-        playback = PlaybackController(service, repo, config.PLAYLIST_ID)
-        publisher = Publisher(
-            service,
-            repo,
-            config.PLAYLIST_ID,
-            initial_rating=config.ELO_CONFIG.initial_rating,
-        )
-
         root = tk.Tk()
-        app = SortApp(
+        controller = AppController(
             root,
-            session=session,
-            playlist_name=data.name,
+            repo=repo,
+            service=service,
+            elo_config=config.ELO_CONFIG,
             cover_cache=CoverCache(config.COVER_CACHE_DIR),
-            playback=playback,
-            publisher=publisher,
             img_size=config.IMG_SIZE,
             backup_dir=config.BACKUP_DIR,
         )
+        controller.start()
         root.mainloop()
-        del app
+        del controller
         return 0
     except Exception as exc:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            root = None
         show_startup_error(
             f"{type(exc).__name__}: {exc}\n\n"
             "Wskazówki:\n"
