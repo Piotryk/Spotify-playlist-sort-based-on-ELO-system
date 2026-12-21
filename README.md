@@ -25,7 +25,7 @@ Obecnie ID playlisty ustawia się w `config.py` (`PLAYLIST_ID`).
 
 1. Wybierz lepszy utwór z pary przyciskiem albo klawiszem `←` / `→`; jeśli to remis, użyj przycisku **Remis** pod „VS”.
 2. Obserwuj ranking ELO, ostatni wybór i postęp w panelu po lewej. Sesja zapisuje się lokalnie i wznawia po ponownym uruchomieniu.
-3. Gdy zechcesz, wybierz **Sortuj i wyślij na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie.
+3. Gdy zechcesz, wybierz **Aktualizuj na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie (przycisk odblokuje się po następnym porównaniu).
 
 Możesz odtwarzać utwory od początku lub od 1:00, pauzować je i zresetować ratingi. Checkbox **Auto-pauza** obok przycisku pauzy domyślnie zatrzymuje playback po głosie lub remisie; po odznaczeniu odtwarzanie trwa dalej, a wybór jest zapamiętywany lokalnie.
 

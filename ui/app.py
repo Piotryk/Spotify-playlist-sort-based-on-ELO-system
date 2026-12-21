@@ -65,7 +65,6 @@ RANKING_ROW_BG = "#242424"
 RANKING_EMPTY_TEXT = "Brak utworów na playliście."
 # Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
 NOTICE_LINES = 2
-NOTICE_WRAP_PX = 1200
 # Maks. szerokosc statusu odtwarzania w naglowku: zawsze jedna linia.
 PLAYBACK_STATUS_MAX_PX = 460
 DEFAULT_WINDOW_WIDTH = 1540
@@ -326,8 +325,6 @@ class SortApp:
         self._ranking_content_height = 0
         # Wspolny obszar komunikatow: aktywny jest ostatnio ustawiony niepusty tekst.
         self._notice_source: Optional[str] = None
-        self._publish_status_color = MUTED
-        self._reset_status_color = MUTED
 
         self.header_stats_var = tk.StringVar(value="")
         self.progress_text_var = tk.StringVar(value="")
@@ -344,6 +341,7 @@ class SortApp:
         self._ranking_font = tkfont.Font(root=self.root, font=FONT_RANKING)
         self._ranking_elo_font = tkfont.Font(root=self.root, font=FONT_RANKING_ELO)
         self._small_font = tkfont.Font(root=self.root, font=FONT_SMALL)
+        self._status_font = tkfont.Font(root=self.root, font=FONT_STATUS)
         self._small_linespace = int(self._small_font.metrics("linespace"))
         # Rezerwacja stalej wysokosci na komunikaty (2 linie + margines).
         self._notice_height = NOTICE_LINES * self._small_linespace + 4
@@ -721,12 +719,17 @@ class SortApp:
         self.cards["right"]["frame"].grid(row=0, column=2, sticky="nsew")
 
     def _build_controls(self, parent: tk.Frame) -> tk.Frame:
-        """Panel sterowania (postep, publikacja, statusy, reset) pod kartami."""
+        """Kompaktowy panel sterowania (postep, akcje, komunikaty) pod kartami.
+
+        Wysokosc panelu jest stala: wszystkie komunikaty maja z gory
+        zarezerwowane miejsce, wiec ich pojawienie sie nie przesuwa kart ani
+        rankingu.
+        """
         controls = tk.Frame(
             parent,
             bg=PANEL_BG,
-            padx=28,
-            pady=14,
+            padx=24,
+            pady=10,
             highlightbackground=CARD_BORDER,
             highlightthickness=1,
         )
@@ -749,6 +752,14 @@ class SortApp:
             bg=PANEL_BG,
             anchor="e",
         ).pack(side="right")
+        tk.Label(
+            progress_row,
+            textvariable=self.stats_text_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=PANEL_BG,
+            anchor="e",
+        ).pack(side="right", padx=(0, 16))
 
         self.progress_bar = ttk.Progressbar(
             controls,
@@ -757,51 +768,69 @@ class SortApp:
             mode="determinate",
             style="Green.Horizontal.TProgressbar",
         )
-        self.progress_bar.pack(fill="x", pady=(6, 8))
+        self.progress_bar.pack(fill="x", pady=(4, 8))
 
-        publish_row = tk.Frame(controls, bg=PANEL_BG)
-        publish_row.pack(fill="x", pady=(0, 10))
+        action_row = tk.Frame(controls, bg=PANEL_BG)
+        action_row.pack(fill="x")
         self.publish_button = ttk.Button(
-            publish_row,
+            action_row,
             text="Aktualizuj na Spotify",
             style="PublishIdle.TButton",
             command=self._publish,
         )
         self.publish_button.pack(side="left")
-        # Komunikaty maja stala, zarezerwowana wysokosc (NOTICE_LINES linijek).
+        self.reset_button = ttk.Button(
+            action_row,
+            text="Reset ratingów…",
+            style="Reset.TButton",
+            command=self._reset_ratings,
+        )
+        self.reset_button.pack(side="left", padx=(8, 0))
+        # Status gotowosci: zawsze jedna linia (skracany wielokropkiem).
+        ready_notice = FixedLinesLabel(
+            action_row,
+            variable=self.ready_text_var,
+            font=self._status_font,
+            max_lines=1,
+            bg=PANEL_BG,
+            fg=TEXT,
+        )
+        ready_notice.frame.pack(
+            side="left", fill="x", expand=True, padx=(14, 0)
+        )
+        self.ready_label = ready_notice.label
+
+        # Wspolny, staly obszar komunikatow publikacji/resetu (2 linijki).
+        # Obie etykiety istnieja rownoczesnie w tej samej komorce grida;
+        # widoczna jest ta, ktora zostala ostatnio ustawiona (lift).
+        notice = tk.Frame(controls, bg=PANEL_BG, height=self._notice_height)
+        notice.pack_propagate(False)
+        notice.pack(fill="x", pady=(4, 0))
+        notice.grid_rowconfigure(0, weight=1)
+        notice.grid_columnconfigure(0, weight=1)
         publish_notice = FixedLinesLabel(
-            publish_row,
+            notice,
             variable=self.publish_status_var,
             font=self._small_font,
             max_lines=NOTICE_LINES,
             bg=PANEL_BG,
         )
-        publish_notice.frame.pack(side="left", padx=(14, 0), fill="x", expand=True)
-        self.publish_status_label = publish_notice.label
-
-        # Tekst mieści się w jednej linii nawet przy minimalnej szerokosci okna.
-        self.ready_label = tk.Label(
-            controls,
-            textvariable=self.ready_text_var,
-            font=FONT_STATUS,
-            fg=TEXT,
+        publish_notice.frame.grid(row=0, column=0, sticky="nsew")
+        reset_notice = FixedLinesLabel(
+            notice,
+            variable=self.reset_status_var,
+            font=self._small_font,
+            max_lines=NOTICE_LINES,
             bg=PANEL_BG,
-            anchor="w",
-            justify="left",
-            wraplength=740,
         )
-        self.ready_label.pack(fill="x")
-
-        bottom_row = tk.Frame(controls, bg=PANEL_BG)
-        bottom_row.pack(fill="x", pady=(8, 0))
-        tk.Label(
-            bottom_row,
-            textvariable=self.stats_text_var,
-            font=FONT_SMALL,
-            fg=MUTED,
-            bg=PANEL_BG,
-            anchor="w",
-        ).pack(side="left")
+        reset_notice.frame.grid(row=0, column=0, sticky="nsew")
+        self.publish_status_label = publish_notice.label
+        self.reset_status_label = reset_notice.label
+        self._notice_frames = {
+            "publish": publish_notice.frame,
+            "reset": reset_notice.frame,
+        }
+        self._refresh_notice()
 
         last_vote_notice = FixedLinesLabel(
             controls,
@@ -812,27 +841,8 @@ class SortApp:
             fg=TEXT,
             anchor="nw",
         )
-        last_vote_notice.frame.pack(fill="x", pady=(4, 0))
+        last_vote_notice.frame.pack(fill="x", pady=(2, 0))
         self.last_vote_label = last_vote_notice.label
-
-        reset_row = tk.Frame(controls, bg=PANEL_BG)
-        reset_row.pack(fill="x", pady=(8, 0))
-        self.reset_button = ttk.Button(
-            reset_row,
-            text="Reset ratingów…",
-            style="Reset.TButton",
-            command=self._reset_ratings,
-        )
-        self.reset_button.pack(side="left")
-        reset_notice = FixedLinesLabel(
-            reset_row,
-            variable=self.reset_status_var,
-            font=self._small_font,
-            max_lines=NOTICE_LINES,
-            bg=PANEL_BG,
-        )
-        reset_notice.frame.pack(side="left", padx=(12, 0), fill="x", expand=True)
-        self.reset_status_label = reset_notice.label
         return controls
 
     def _make_ranking_panel(self, parent: tk.Frame) -> tk.Frame:
@@ -1106,7 +1116,13 @@ class SortApp:
 
         self._ranking_content_height = len(rows) * RANKING_ROW_HEIGHT
         self._update_ranking_scrollregion()
-        canvas.yview_moveto(max(0.0, min(1.0, old_view)))
+        view_height = max(1, int(canvas.winfo_height()))
+        region_height = max(self._ranking_content_height, view_height)
+        if region_height > view_height:
+            max_top = (region_height - view_height) / region_height
+            canvas.yview_moveto(max(0.0, min(old_view, max_top)))
+        else:
+            canvas.yview_moveto(0.0)
 
     def _bind_events(self) -> None:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1429,10 +1445,27 @@ class SortApp:
     def _set_publish_status(self, text: str, color: str = MUTED) -> None:
         self.publish_status_var.set(text)
         self.publish_status_label.configure(fg=color)
+        if text:
+            self._notice_source = "publish"
+        elif self._notice_source == "publish":
+            self._notice_source = "reset" if self.reset_status_var.get() else None
+        self._refresh_notice()
 
     def _set_reset_status(self, text: str, color: str = MUTED) -> None:
         self.reset_status_var.set(text)
         self.reset_status_label.configure(fg=color)
+        if text:
+            self._notice_source = "reset"
+        elif self._notice_source == "reset":
+            self._notice_source = "publish" if self.publish_status_var.get() else None
+        self._refresh_notice()
+
+    def _refresh_notice(self) -> None:
+        """Pokazuje w wspolnym obszarze komunikat publikacji albo resetu."""
+        source = self._notice_source
+        if source not in ("publish", "reset"):
+            source = "publish"
+        self._notice_frames[source].lift()
 
     # -- reset ratingow (F5.5) ---------------------------------------------
 
