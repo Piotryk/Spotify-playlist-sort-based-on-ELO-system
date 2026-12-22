@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from covers import CoverCache
 from models import PlaylistSummary
-from ui.app import (
+from ui.sort_view import (
     ACCENT,
     ACCENT_ACTIVE,
     ACCENT_PRESSED,

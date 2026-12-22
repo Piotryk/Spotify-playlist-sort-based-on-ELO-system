@@ -1,16 +1,23 @@
 # SpotifySort ELO
 
-Sortuj playlistę Spotify, porównując po dwa utwory. Aplikacja zapisuje wyniki ELO lokalnie i może opublikować uzyskaną kolejność z powrotem na Spotify.
+Aplikacja do sortowania playlisty Spotify przez porównywanie utworów parami. Każdy wybór aktualizuje lokalne ratingi ELO, a gdy kolejność jest już gotowa, możesz jednym przyciskiem zapisać ją z powrotem na Spotify. Dane (ratingi, historia, ustawienia) są przechowywane lokalnie w SQLite, więc możesz przerwać pracę i wrócić do niej później.
 
 ## Wymagania
 
-- Windows i Python 3.11.
-- Konto Spotify Premium oraz aktywne urządzenie Spotify — tylko do odtwarzania; porównywanie i ranking działają bez Premium.
-- Aplikacja Spotify w Spotify Developer Dashboard oraz dane API w pliku `.env`.
+- Windows i Python 3.11 (projekt korzysta z `.venv`).
+- Konto Spotify Premium oraz otwarta aplikacja Spotify na telefonie lub komputerze — potrzebne do odtwarzania. Porównywanie, ranking i reset działają bez Premium; publikacja wymaga zalogowanego konta z uprawnieniami do modyfikacji playlisty.
+- Aplikacja w [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) z redirect URI zgodnym z `.env` (domyślnie `http://127.0.0.1:8080/callback`).
+
+## Konfiguracja
+
+1. Skopiuj `.env.example` do `.env` i uzupełnij `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET` oraz `SPOTIPY_CLIENT_URL`.
+2. `SCOPE_MASTER` w `.env` musi zawierać:
+   `playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-read-playback-state user-modify-playback-state`.
+3. Po zmianie zakresu uprawnień usuń plik `data/oauth_cache` i zaloguj się ponownie przy następnym starcie (Spotify otworzy przeglądarkę).
+
+Sekrety są trzymane wyłącznie w `.env` (poza repozytorium). Token OAuth, baza `data/spotify_sort_elo.db`, kopie zapasowe `data/backups/` i cache okładek `data/cache/covers/` znajdują się w katalogu `data/`.
 
 ## Uruchomienie
-
-Uzupełnij `.env` wartościami `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET` i `SPOTIPY_CLIENT_URL`. Zakres `SCOPE_MASTER` powinien zawierać uprawnienia do odczytu playlist, ich modyfikacji i playbacku. Przy pierwszym uruchomieniu zaloguj się w przeglądarce.
 
 W PowerShell, w katalogu projektu:
 
@@ -19,25 +26,80 @@ W PowerShell, w katalogu projektu:
 .venv\Scripts\python.exe main.py
 ```
 
-## Jak działa
+Przy pierwszym uruchomieniu Spotify otworzy przeglądarkę w celu autoryzacji.
 
-1. Po starcie aplikacja pokazuje ekran ładowania listy playlist z licznikiem `Załadowano X z Y playlist`, a potem listę Twoich playlist (pobieraną raz na start). Karty mają okładkę, nazwę, liczbę utworów i właściciela; ostatnio wybrana playlista jest podświetlona. Wybierz playlistę przyciskiem **Wybierz**.
-2. Podczas pobierania wybranej playlisty widać ekran `Ładowanie playlisty {nazwa}` z licznikiem `Załadowano X z Y utworów` (i przyciskiem powrotu do listy). Powrót do wyboru playlist pokazuje ten sam ekran ładowania listy z liczbą playlist z pamięci — bez ponownego pytania Spotify.
-3. Nad listą znajduje się checkbox **Wstępnie posortowana**. Gdy playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście (`max(0, 1500 + N // 2 − pozycja)`, np. dla 5 utworów: 1502, 1501, 1500, 1499, 1498; rating startowy nie spada poniżej 0). Gdy playlista ma już historię, checkbox jest ignorowany i obowiązują zapisane ratingi. Tryb startowy jest zapamiętywany — reset ratingów ponownie stosuje ten sam tryb. Zaznaczenie checkboxa jest pamiętane w sesji po powrocie do wyboru playlist; przy starcie z auto-open odzwierciedla tryb, w jakim otwarto playlistę.
-4. W widoku sortowania wybierz lepszy utwór przyciskiem albo klawiszem `←` / `→`; jeśli to remis, użyj przycisku **Remis** pod „VS” (albo `↓`).
-5. Obserwuj ranking ELO, ostatni wybór i postęp w panelu po lewej. ELO w interfejsie jest pokazywane jako liczba całkowita (obliczenia i zapis pozostają liczbami zmiennoprzecinkowymi). Na kartach i w rankingu widać pierwszego wykonawcę, a tytuł jest skracany tylko na potrzeby prezentacji (usuwane są nawiasy oraz końcowe segmenty po myślniku zawierające słowa typu `edit`, `remix`, `remaster`, `feat.`, `version`, `mix`); pełne dane pozostają w bazie. Sesja zapisuje się lokalnie per playlista i wznawia po ponownym uruchomieniu.
-6. Gdy zechcesz, wybierz **Aktualizuj na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie (przycisk odblokuje się po następnym porównaniu).
+## Jak używać
 
-Możesz odtwarzać utwory od początku lub od 1:00, pauzować je i zresetować ratingi (przycisk **Reset ratingów…** jest po prawej stronie wiersza akcji, z dala od publikacji). Checkbox **Auto-pauza** obok przycisku pauzy domyślnie zatrzymuje playback po głosie lub remisie; po odznaczeniu odtwarzanie trwa dalej, a wybór jest zapamiętywany lokalnie. Gdy Spotify nie może zatrzymać odtwarzania, komunikat podpowiada najczęstszą przyczynę (nic nie jest odtwarzane albo aplikacja Spotify jest zamknięta).
+### 1. Wybierz playlistę
 
-Przycisk **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify (pokazując ten sam ekran ładowania listy z liczbą playlist). Checkbox **Otwieraj na tej playliście** sprawia, że następny start pomija ekran wyboru i od razu otwiera sortowanie tej playlisty; lista playlist nie jest wtedy pobierana na starcie (jeśli wrócisz do wyboru playlist, zostanie pobrana z API). Ekran ładowania listy jest trzymany chwilę na ekranie, żeby siatka playlist pojawiała się bez pustego mrugnięcia i skoku układu.
+Po starcie zobaczysz listę swoich playlist (prywatnych i współdzielonych). Każda karta ma okładkę, nazwę, liczbę utworów i właściciela. Ostatnio wybrana playlista jest podświetlona. Kliknij **Wybierz**, aby przejść do sortowania.
 
-Skróty: `←` / `→` — wybór utworu; `↓` — remis; `Spacja` — pauza; `Shift` + `←` / `→` — odtwarzanie od początku; `Ctrl` + `←` / `→` — odtwarzanie od 1:00.
+Nad listą znajduje się checkbox **Wstępnie posortowana**:
 
-Ranking uwzględnia duplikaty oraz pozycje lokalne Spotify; playback lokalnych pozycji zależy od sposobu, w jaki Spotify je udostępnia.
+- Jeśli playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście (`max(0, 1500 + N // 2 − pozycja)`, np. dla 5 utworów: 1502, 1501, 1500, 1499, 1498; rating startowy nie spada poniżej 0).
+- Gdy playlista ma już historię, checkbox jest ignorowany i obowiązują zapisane ratingi.
+- Tryb startowy jest zapamiętywany per playlista — reset ratingów ponownie stosuje ten sam tryb.
+- Zaznaczenie jest pamiętane w sesji po powrocie do wyboru playlist; przy starcie z włączonym „Otwieraj na tej playliście” checkbox odzwierciedla tryb, w jakim otwarto playlistę.
 
-## Testy i szczegóły
+### 2. Porównuj utwory
 
-Testy lokalne: `.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+W widoku sortowania widzisz dwie karty utworów. Wybierz lepszy utwór przyciskiem **Wybieram** albo klawiszem `←` / `→`. Jeśli utwory są równe, kliknij **Remis** pod napisem „VS” albo naciśnij `↓`.
 
-Szczegóły działania i aktualny plan rozbudowy znajdują się w [`README - plan.md`](README%20-%20plan.md) oraz [`PLAN.md`](PLAN.md). Pozostałe funkcje z backlogu są planowane — nie są jeszcze zaimplementowane.
+- Po każdym wyborze ELO jest przeliczane i zapisywane, a na ekranie pojawia się kolejna para.
+- Pasek postępu pokazuje, ile utworów ma już minimalną liczbę gier (domyślnie 5). Po osiągnięciu progu pojawia się status **Gotowe do sortowania** — nadal możesz porównywać dalej, aby doprecyzować wyniki.
+- Po lewej stronie znajduje się panel **Ranking ELO** z aktualną kolejnością (posortowaną tak samo, jak zapisze ją publikacja). Kolory oznaczają: zielony — zwycięzca ostatniego porównania, czerwony — przegrany, żółty — utwór bez gier z ratingiem startowym, neutralny — pozostałe. Panel jest tylko informacyjny.
+- ELO w interfejsie jest pokazywane jako liczba całkowita (obliczenia i zapis pozostają liczbami zmiennoprzecinkowymi). Na kartach i w rankingu widać pierwszego wykonawcę, a tytuł jest skracany tylko na potrzeby prezentacji (usuwane są nawiasy oraz końcowe fragmenty po myślniku zawierające słowa typu `edit`, `remix`, `remaster`, `feat.`, `version`, `mix`); pełne dane pozostają w bazie.
+- Sesja zapisuje się lokalnie dla każdej playlisty i wznawia po ponownym uruchomieniu. Nowe utwory na playliście dostają rating startowy i wchodzą do porównań, a usunięte są dezaktywowane z zachowaniem historii.
+
+### 3. Odtwarzanie (opcjonalnie)
+
+Na każdej karcie są przyciski **▶ Od 0:00** i **▶ Od 1:00**. W nagłówku znajdziesz wspólną **⏸ Pauza**, checkbox **Auto-pauza** i status odtwarzania.
+
+- Spotify musi być otwarte na aktywnym urządzeniu (telefonie lub komputerze); aplikacja sama wybiera urządzenie i zapamiętuje ostatnie.
+- **Auto-pauza** (domyślnie włączona) zatrzymuje muzykę po głosie lub remisie. Po odznaczeniu odtwarzanie trwa dalej. Ustawienie jest zapamiętywane.
+- Reset ratingów również zatrzymuje muzykę tylko wtedy, gdy **Auto-pauza** jest włączona.
+- Utwory krótsze niż 75 sekund nie mają aktywnego przycisku „Od 1:00”.
+- Klasyczne pliki lokalne (`is_local`) nie mogą być odtwarzane przez Spotify — przyciski playbacku są dla nich nieaktywne. Współczesne pozycje „Local Files” Spotify działają jak zwykłe utwory.
+- Błędy odtwarzania (brak Premium, brak aktywnego urządzenia, zamknięta aplikacja Spotify itp.) pojawiają się jako czytelny komunikat w nagłówku i nie blokują porównywania.
+
+### 4. Zaktualizuj playlistę na Spotify
+
+Przycisk **Aktualizuj na Spotify** znajduje się po lewej stronie wiersza akcji pod paskiem postępu. Po osiągnięciu progu jest wyróżniony kolorem, ale możesz go użyć w dowolnym momencie.
+
+- Wysyła na Spotify kolejność z panelu rankingu: najwyższe ELO, przy remisie więcej wygranych, potem pierwotna pozycja. Duplikaty tego samego utworu trafiają na koniec playlisty.
+- Przed zapisem aplikacja odświeża playlistę i uwzględnia ewentualne zmiany (nowe utwory dostają rating startowy, usunięte są pomijane).
+- Po zmianie kolejności aplikacja sprawdza, czy playlista na Spotify rzeczywiście ma właściwą kolejność. Wynik (sukces lub błąd) pokazuje się w obszarze komunikatów pod przyciskami — bez wyskakujących okien.
+- Po udanej publikacji przycisk blokuje się do następnego porównania (po błędzie możesz od razu ponowić). Na czas publikacji głosowanie, playback i zamykanie okna są zablokowane.
+
+### 5. Reset ratingów
+
+Przycisk **Reset ratingów…** znajduje się po prawej stronie wiersza akcji, z dala od publikacji. Przydaje się, gdy zmienił się użytkownik albo cała playlista została wymieniona.
+
+- Po kliknięciu pojawia się potwierdzenie z domyślnym **Anuluj**.
+- Przed resetem automatycznie powstaje kopia bazy w `data/backups/`.
+- Reset przywraca aktywnym utworom stan startowy (rating domyślny albo ponowny seed pozycyjny, jeśli playlista była w trybie „Wstępnie posortowana”), czyści historię porównań i ustawia postęp na 0%. Nie zmienia playlisty na Spotify ani innych playlist w bazie.
+- Wynik resetu pojawia się w obszarze komunikatów i znika po następnym porównaniu.
+
+### 6. Automatyczne otwieranie playlisty i inne ustawienia
+
+- **Otwieraj na tej playliście** (checkbox w nagłówku widoku sortowania): przy następnym starcie aplikacja od razu otworzy tę playlistę i pominie listę playlist. Ustawienie jest zapamiętywane; odznaczenie przywraca start od listy playlist.
+- **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify, jeśli była już wczytana w danej sesji. Gdy lista nie była jeszcze ładowana (np. przy starcie z włączonym „Otwieraj na tej playliście”), zostanie pobrana ze Spotify.
+- **Auto-pauza** jest zapamiętywana lokalnie (opisana wyżej).
+
+### Skróty klawiszowe
+
+| Klawisz | Działanie |
+|---|---|
+| `←` / `→` | wybór lewego / prawego utworu |
+| `↓` | remis bieżącej pary |
+| `Spacja` | pauza odtwarzania |
+| `Shift` + `←` / `→` | odtwórz lewy / prawy utwór od 0:00 |
+| `Ctrl` + `←` / `→` | odtwórz lewy / prawy utwór od 1:00 |
+
+## Testy
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+Testy nie wymagają połączenia ze Spotify ani konta Premium.

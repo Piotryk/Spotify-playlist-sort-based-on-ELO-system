@@ -2,7 +2,7 @@ import re
 import unittest
 from pathlib import Path
 
-from ui.app import format_reset_success
+from ui.sort_view import format_reset_success
 
 
 class FormatResetSuccessTest(unittest.TestCase):

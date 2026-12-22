@@ -353,7 +353,7 @@ class FixedLinesLabel:
         self._shown.set(raw)
 
 
-class SortApp:
+class SortView:
     def __init__(
         self,
         root: tk.Tk,
@@ -1731,7 +1731,7 @@ class SortApp:
             )
             return
 
-        if self._playback_active:
+        if self.auto_pause_var.get() and self._playback_active:
             self._request_pause(silent=True)
         self._publish_waiting_for_vote = False
         self._ranking_highlights = {}

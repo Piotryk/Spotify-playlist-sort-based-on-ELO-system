@@ -3,7 +3,7 @@ import unittest
 from elo import EloConfig, update_ratings
 from models import PlaylistItem, Rating
 from repository import Repository
-from ui.app import (
+from ui.sort_view import (
     ACCENT,
     LOSS,
     TEXT,

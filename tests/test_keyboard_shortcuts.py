@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from ui.app import SortApp
+from ui.sort_view import SortView
 
 
 class _FakeRoot:
@@ -17,7 +17,7 @@ class _FakeRoot:
 
 class KeyboardShortcutTests(unittest.TestCase):
     def setUp(self):
-        self.app = object.__new__(SortApp)
+        self.app = object.__new__(SortView)
         self.app.root = _FakeRoot()
         self.app._on_close = lambda: None
         self.actions = []
@@ -57,7 +57,7 @@ class KeyboardShortcutTests(unittest.TestCase):
             right=None,
         )
 
-        SortApp._play(self.app, "left", 60000)
+        SortView._play(self.app, "left", 60000)
 
         self.assertEqual(self.app._playback_pending, 0)
 

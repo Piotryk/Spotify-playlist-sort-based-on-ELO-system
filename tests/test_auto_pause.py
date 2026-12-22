@@ -1,8 +1,8 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from ui.app import SortApp
+from ui.sort_view import SortView
 
 
 class _FakeVar:
@@ -18,7 +18,7 @@ class _FakeVar:
 
 class AutoPauseTests(unittest.TestCase):
     def make_app(self, auto_pause_enabled):
-        app = object.__new__(SortApp)
+        app = object.__new__(SortView)
         app._publishing = False
         app._playback_active = True
         app._last_vote_ts = 0.0
@@ -57,14 +57,14 @@ class AutoPauseTests(unittest.TestCase):
     def test_unchecked_auto_pause_keeps_playback_running_after_vote(self):
         app = self.make_app(auto_pause_enabled=False)
 
-        SortApp._vote(app, "left")
+        SortView._vote(app, "left")
 
         app._request_pause.assert_not_called()
 
     def test_checked_auto_pause_pauses_after_vote(self):
         app = self.make_app(auto_pause_enabled=True)
 
-        SortApp._vote(app, "left")
+        SortView._vote(app, "left")
 
         app._request_pause.assert_called_once_with(silent=True)
 
@@ -72,8 +72,53 @@ class AutoPauseTests(unittest.TestCase):
         app = self.make_app(auto_pause_enabled=True)
         app.session.record_vote.return_value.is_draw = True
 
-        SortApp._vote(app, "draw")
+        SortView._vote(app, "draw")
 
+        app._request_pause.assert_called_once_with(silent=True)
+
+    def make_reset_app(self, auto_pause_enabled):
+        app = object.__new__(SortView)
+        app.root = object()
+        app._publishing = False
+        app._playback_active = True
+        app.auto_pause_var = _FakeVar(auto_pause_enabled)
+        app._request_pause = Mock()
+        app._publish_waiting_for_vote = True
+        app._ranking_highlights = {}
+        app.backup_dir = None
+        app.last_vote_var = _FakeVar("")
+        app._render_pair = Mock()
+        app._render_ranking = Mock()
+        app._update_controls = Mock()
+        app._set_publish_status = Mock()
+        app._set_reset_status = Mock()
+        result = SimpleNamespace(
+            track_count=2, backup_path=None, rating_mode="default"
+        )
+        app.session = SimpleNamespace(
+            playlist_id="PL",
+            left=None,
+            right=None,
+            elo_config=SimpleNamespace(initial_rating=1500.0),
+            repo=SimpleNamespace(get_playlist_rating_mode=lambda _pid: "default"),
+            restart=Mock(return_value=result),
+        )
+        return app
+
+    def test_unchecked_auto_pause_keeps_playback_running_after_reset(self):
+        app = self.make_reset_app(auto_pause_enabled=False)
+        with patch("ui.sort_view.messagebox.askokcancel", return_value=True):
+            SortView._reset_ratings(app)
+
+        app.session.restart.assert_called_once()
+        app._request_pause.assert_not_called()
+
+    def test_checked_auto_pause_pauses_playback_after_reset(self):
+        app = self.make_reset_app(auto_pause_enabled=True)
+        with patch("ui.sort_view.messagebox.askokcancel", return_value=True):
+            SortView._reset_ratings(app)
+
+        app.session.restart.assert_called_once()
         app._request_pause.assert_called_once_with(silent=True)
 
     def test_auto_pause_preference_defaults_on_and_persists_changes(self):
@@ -82,18 +127,18 @@ class AutoPauseTests(unittest.TestCase):
             get_setting=lambda key, default=None: settings.get(key, default),
             set_setting=lambda key, value: settings.__setitem__(key, value),
         )
-        app = object.__new__(SortApp)
+        app = object.__new__(SortView)
         app.session = SimpleNamespace(repo=repo)
 
-        self.assertTrue(SortApp._load_auto_pause_preference(app))
+        self.assertTrue(SortView._load_auto_pause_preference(app))
         settings["auto_pause_after_vote"] = "0"
-        self.assertFalse(SortApp._load_auto_pause_preference(app))
+        self.assertFalse(SortView._load_auto_pause_preference(app))
 
         app.auto_pause_var = _FakeVar(True)
-        SortApp._save_auto_pause_preference(app)
+        SortView._save_auto_pause_preference(app)
         self.assertEqual(settings["auto_pause_after_vote"], "1")
         app.auto_pause_var.set(False)
-        SortApp._save_auto_pause_preference(app)
+        SortView._save_auto_pause_preference(app)
         self.assertEqual(settings["auto_pause_after_vote"], "0")
 
 

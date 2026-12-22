@@ -23,7 +23,7 @@ def main() -> int:
         from covers import CoverCache
         from repository import Repository
         from spotify_service import SpotifyService
-        from ui.application import AppController
+        from ui.app_controller import AppController
     except Exception as exc:
         show_startup_error(
             f"Nie udało się załadować konfiguracji lub modułów:\n"

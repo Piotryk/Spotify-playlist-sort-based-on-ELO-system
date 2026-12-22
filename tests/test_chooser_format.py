@@ -1,7 +1,7 @@
 import unittest
 
 from models import PlaylistSummary
-from ui.chooser import (
+from ui.playlist_chooser import (
     format_playlist_items_progress,
     format_playlist_list_progress,
     format_playlist_loading_title,

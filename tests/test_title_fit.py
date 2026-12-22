@@ -1,6 +1,6 @@
 import unittest
 
-from ui.app import TITLE_ELLIPSIS, fit_title_lines
+from ui.sort_view import TITLE_ELLIPSIS, fit_title_lines
 
 
 def measure(text):

@@ -22,15 +22,15 @@ from publisher import Publisher
 from repository import Repository
 from sorter import SortSession
 from spotify_service import SpotifyService, translate_fetch_error
-from ui.app import (
+from ui.sort_view import (
     BASE_BG,
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
-    SortApp,
+    SortView,
 )
-from ui.chooser import (
+from ui.playlist_chooser import (
     LIST_LOADING_INITIAL_STATUS,
     LIST_LOADING_TITLE,
     PLAYLIST_LOADING_INITIAL_STATUS,
@@ -73,7 +73,7 @@ class AppController:
         self._screen_job: Optional[str] = None
         self._chooser: Optional[PlaylistChooser] = None
         self._loading: Optional[LoadingScreen] = None
-        self._sort_app: Optional[SortApp] = None
+        self._sort_app: Optional[SortView] = None
         self._screen = "none"
         self._loading_phase = "none"
 
@@ -638,7 +638,7 @@ class AppController:
                 playlist_id,
                 initial_rating=self.elo_config.initial_rating,
             )
-            sort_app = SortApp(
+            sort_app = SortView(
                 self.root,
                 session=session,
                 playlist_name=name,
