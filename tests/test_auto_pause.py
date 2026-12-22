@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ui.sort_view import SortView
+from ui.sort_view import SortView, WARN
 
 
 class _FakeVar:
@@ -25,6 +25,7 @@ class AutoPauseTests(unittest.TestCase):
         app.auto_pause_var = _FakeVar(auto_pause_enabled)
         app._request_pause = Mock()
         app._publish_waiting_for_vote = True
+        app._ranking_highlights = {}
         app.reset_status_var = _FakeVar("")
         app._set_reset_status = Mock()
         app._render_pair = Mock()
@@ -75,6 +76,14 @@ class AutoPauseTests(unittest.TestCase):
         SortView._vote(app, "draw")
 
         app._request_pause.assert_called_once_with(silent=True)
+
+    def test_draw_highlights_both_tracks_in_yellow(self):
+        app = self.make_app(auto_pause_enabled=False)
+        app.session.record_vote.return_value.is_draw = True
+
+        SortView._vote(app, "draw")
+
+        self.assertEqual(app._ranking_highlights, {"left": WARN, "right": WARN})
 
     def make_reset_app(self, auto_pause_enabled):
         app = object.__new__(SortView)

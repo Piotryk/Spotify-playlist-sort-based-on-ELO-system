@@ -15,6 +15,8 @@ from ui.sort_view import (
     first_artist,
     fit_title_lines,
     format_elo,
+    format_ranking_elo,
+    format_ranking_elo_parts,
     format_ranking_label,
     format_ranking_position,
     ranking_elo_color,
@@ -204,6 +206,16 @@ class RankingDisplayHelpersTest(unittest.TestCase):
         self.assertEqual(format_elo(1480.6), "1481")
         self.assertEqual(format_elo(-0.4), "0")
         self.assertEqual(format_elo(-12.6), "-13")
+
+    def test_ranking_elo_includes_comparison_count(self):
+        self.assertEqual(format_ranking_elo(make_track(1520.0, games=1)), "1520 (1)")
+        self.assertEqual(format_ranking_elo(make_track(1500.0, games=0)), "1500 (0)")
+
+    def test_ranking_elo_and_game_count_are_formatted_separately(self):
+        self.assertEqual(
+            format_ranking_elo_parts(make_track(1520.0, games=1)),
+            ("1520", "(1)"),
+        )
 
     def test_elo_colors_default_neutral_and_highlights(self):
         default = make_track(1500.0, games=0)

@@ -1,7 +1,21 @@
 import random
 import unittest
+from unittest.mock import patch
 
-from matcher import PairCandidate, choose_pair
+import defaults
+from matcher import (
+    BALANCED_MATCHMAKING_METHOD,
+    DEFAULT_MATCHMAKING_METHOD,
+    KEEP_ONE_MATCHMAKING_METHOD,
+    MATCHMAKING_METHODS,
+    MINI_TOURNAMENT_METHOD,
+    RANDOM_MATCHMAKING_METHOD,
+    MatchmakingMethod,
+    MatchmakingState,
+    PairCandidate,
+    choose_pair,
+    get_matchmaking_methods,
+)
 
 
 def norm(a, b):
@@ -22,6 +36,153 @@ class MatcherTest(unittest.TestCase):
             lookahead=lookahead,
             exclude_pair=exclude_pair,
         )
+
+    def test_all_matchmaking_methods_are_available_and_mini_tournament_is_default(self):
+        methods = get_matchmaking_methods()
+
+        self.assertEqual(
+            {method.key for method in methods},
+            {
+                BALANCED_MATCHMAKING_METHOD,
+                MINI_TOURNAMENT_METHOD,
+                RANDOM_MATCHMAKING_METHOD,
+                KEEP_ONE_MATCHMAKING_METHOD,
+            },
+        )
+        self.assertEqual(DEFAULT_MATCHMAKING_METHOD, MINI_TOURNAMENT_METHOD)
+
+    def test_matchmaking_defaults_are_centralized(self):
+        self.assertEqual(defaults.MINI_TOURNAMENT_TRACK_COUNT, 10)
+        self.assertEqual(defaults.MINI_TOURNAMENT_GAMES, 3)
+        self.assertEqual(defaults.KEEP_ONE_PROBABILITY, 1.0)
+
+    def test_registered_method_dispatches_to_its_selector(self):
+        candidates = [
+            PairCandidate("A", 1500, 0),
+            PairCandidate("B", 1500, 0),
+        ]
+
+        def fixed_pair(candidates, **_kwargs):
+            return (candidates[1].track_key, candidates[0].track_key)
+
+        method = MatchmakingMethod("test", "Testowa", fixed_pair)
+        with patch.dict(MATCHMAKING_METHODS, {"test": method}):
+            pair = choose_pair(candidates, method_key="test")
+
+        self.assertEqual(pair, ("B", "A"))
+
+    def test_unknown_matchmaking_method_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Nieznana metoda matchmakingu"):
+            choose_pair([], method_key="missing")
+
+    def test_mini_tournament_selects_tracks_with_fewest_games(self):
+        candidates = [
+            PairCandidate("A", 1500, 0),
+            PairCandidate("B", 1500, 0),
+            PairCandidate("C", 1500, 1),
+            PairCandidate("D", 1500, 2),
+        ]
+        state = MatchmakingState()
+
+        with patch("matcher.MINI_TOURNAMENT_TRACK_COUNT", 3):
+            pair = choose_pair(
+                candidates,
+                rng=random.Random(1),
+                method_key=MINI_TOURNAMENT_METHOD,
+                state=state,
+            )
+
+        self.assertEqual(set(pair), {"A", "B"})
+        self.assertEqual(state.tournament_track_keys, frozenset({"A", "B", "C"}))
+
+    def test_mini_tournament_randomly_samples_when_minimum_game_pool_is_too_large(self):
+        candidates = [PairCandidate(key, 1500, 0) for key in "ABCD"]
+        state = MatchmakingState()
+
+        with patch("matcher.MINI_TOURNAMENT_TRACK_COUNT", 2):
+            choose_pair(
+                candidates,
+                rng=random.Random(7),
+                method_key=MINI_TOURNAMENT_METHOD,
+                state=state,
+            )
+
+        self.assertEqual(len(state.tournament_track_keys), 2)
+        self.assertTrue(state.tournament_track_keys <= frozenset("ABCD"))
+
+    def test_mini_tournament_uses_all_tracks_when_playlist_is_smaller_than_target(self):
+        candidates = [PairCandidate(key, 1500, 0) for key in "ABC"]
+        state = MatchmakingState()
+
+        choose_pair(
+            candidates,
+            rng=random.Random(7),
+            method_key=MINI_TOURNAMENT_METHOD,
+            state=state,
+        )
+
+        self.assertEqual(state.tournament_track_keys, frozenset("ABC"))
+
+    def test_random_method_uses_candidates_without_rating_or_game_filtering(self):
+        candidates = [
+            PairCandidate("A", 1000, 50),
+            PairCandidate("B", 2000, 0),
+            PairCandidate("C", 3000, 1),
+        ]
+
+        pair = choose_pair(
+            candidates,
+            rng=random.Random(4),
+            method_key=RANDOM_MATCHMAKING_METHOD,
+        )
+
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(set(pair) <= {"A", "B", "C"})
+
+    def test_keep_one_method_retains_one_previous_track(self):
+        candidates = [PairCandidate(key, 1500, 0) for key in "ABCD"]
+
+        pair = choose_pair(
+            candidates,
+            rng=random.Random(4),
+            method_key=KEEP_ONE_MATCHMAKING_METHOD,
+            exclude_pair=("A", "B"),
+        )
+
+        self.assertEqual(len(set(pair) & {"A", "B"}), 1)
+        self.assertNotEqual(set(pair), {"A", "B"})
+
+    def test_keep_one_preserves_retained_tracks_previous_side(self):
+        candidates = [PairCandidate(key, 1500, 0) for key in "ABCD"]
+        previous_pair = ("A", "B")
+
+        for seed in range(20):
+            pair = choose_pair(
+                candidates,
+                rng=random.Random(seed),
+                method_key=KEEP_ONE_MATCHMAKING_METHOD,
+                exclude_pair=previous_pair,
+            )
+            retained_key = next(key for key in pair if key in previous_pair)
+            retained_side = previous_pair.index(retained_key)
+
+            self.assertEqual(pair[retained_side], retained_key)
+
+    def test_keep_one_probability_zero_uses_fully_random_selection(self):
+        candidates = [PairCandidate(key, 1500, 0) for key in "ABCD"]
+
+        with patch("matcher.KEEP_ONE_PROBABILITY", 0), patch(
+            "matcher._choose_random_pair", return_value=("C", "D")
+        ) as choose_random:
+            pair = choose_pair(
+                candidates,
+                rng=random.Random(4),
+                method_key=KEEP_ONE_MATCHMAKING_METHOD,
+                exclude_pair=("A", "B"),
+            )
+
+        choose_random.assert_called_once()
+        self.assertEqual(pair, ("C", "D"))
 
     def test_fewer_than_two_candidates(self):
         self.assertIsNone(choose_pair([], rng=random.Random(1)))

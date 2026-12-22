@@ -7,6 +7,10 @@ stałych, żeby wartości startowe i progi nie były powielane w kodzie.
 INITIAL_RATING = 1500.0
 MIN_GAMES = 5
 
+MINI_TOURNAMENT_TRACK_COUNT = 10
+MINI_TOURNAMENT_GAMES = 3
+KEEP_ONE_PROBABILITY = 1.0
+
 K_YOUNG = 40.0
 K_MID = 20.0
 K_OLD = 10.0

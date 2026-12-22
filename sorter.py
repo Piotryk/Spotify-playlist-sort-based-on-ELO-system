@@ -7,9 +7,16 @@ from typing import List, Optional, Tuple
 
 from elo import EloConfig, update_ratings
 from local_files import is_local_file_track
-from matcher import PairCandidate, choose_pair
+from matcher import (
+    DEFAULT_MATCHMAKING_METHOD,
+    MINI_TOURNAMENT_METHOD,
+    MatchmakingState,
+    PairCandidate,
+    choose_pair,
+    get_matchmaking_method,
+)
 from models import Rating
-from repository import Repository, normalize_pair
+from repository import Repository
 
 
 @dataclass(frozen=True)
@@ -58,12 +65,16 @@ class SortSession:
         elo_config: Optional[EloConfig] = None,
         rng: Optional[random.Random] = None,
         lookahead: int = 2,
+        matchmaking_method: str = DEFAULT_MATCHMAKING_METHOD,
     ):
         self.repo = repository
         self.playlist_id = playlist_id
         self.elo_config = elo_config or EloConfig()
         self.rng = rng or random.Random()
         self.lookahead = lookahead
+        get_matchmaking_method(matchmaking_method)
+        self.matchmaking_method = matchmaking_method
+        self._matchmaking_state = MatchmakingState()
 
         self._tracks: List[Rating] = []
         self._votes = 0
@@ -74,6 +85,7 @@ class SortSession:
 
     def reload(self) -> None:
         """Wczytuje aktywny stan z bazy i wybiera pierwsza pare (bez wykluczen)."""
+        self._matchmaking_state.reset_tournament()
         self._tracks = self.repo.get_active_tracks(self.playlist_id)
         self._votes = self.repo.get_comparison_count(self.playlist_id)
         self.progress = self._compute_progress()
@@ -140,6 +152,8 @@ class SortSession:
             rng=self.rng,
             lookahead=self.lookahead,
             exclude_pair=exclude_pair,
+            method_key=self.matchmaking_method,
+            state=self._matchmaking_state,
         )
         if pair is None:
             self.left = None
@@ -148,6 +162,15 @@ class SortSession:
         by_key = {t.track_key: t for t in self._tracks}
         self.left = by_key[pair[0]]
         self.right = by_key[pair[1]]
+
+    def set_matchmaking_method(self, method_key: str) -> bool:
+        """Ustawia metode dla nastepnej pary; zwraca, czy metoda sie zmienila."""
+        get_matchmaking_method(method_key)
+        if method_key == self.matchmaking_method:
+            return False
+        self.matchmaking_method = method_key
+        self._matchmaking_state.reset_tournament()
+        return True
 
     def record_vote(self, winner_side: str) -> VoteResult:
         """Zapisuje wynik ('left'/'right'/'draw'), aktualizuje ELO i wybiera pare."""
@@ -186,7 +209,9 @@ class SortSession:
         self._tracks = self.repo.get_active_tracks(self.playlist_id)
         self._votes = self.repo.get_comparison_count(self.playlist_id)
         self.progress = self._compute_progress()
-        played_pair = normalize_pair(left_before.track_key, right_before.track_key)
+        played_pair = (left_before.track_key, right_before.track_key)
+        if self.matchmaking_method == MINI_TOURNAMENT_METHOD:
+            self._matchmaking_state.tournament_games_played += 1
         self._advance_pair(exclude_pair=played_pair)
 
         if winner_is_a is None:

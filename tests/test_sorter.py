@@ -2,8 +2,14 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from elo import EloConfig
+from matcher import (
+    MATCHMAKING_METHODS,
+    MINI_TOURNAMENT_METHOD,
+    MatchmakingMethod,
+)
 from models import PlaylistItem
 from repository import Repository
 from sorter import SortSession
@@ -54,12 +60,17 @@ class SorterTest(unittest.TestCase):
             initial_rating=self.elo_config.initial_rating,
         )
 
-    def make_session(self, seed=42):
+    def make_session(self, seed=42, matchmaking_method=None):
         return SortSession(
             self.repo,
             self.playlist,
             elo_config=self.elo_config,
             rng=random.Random(seed),
+            **(
+                {"matchmaking_method": matchmaking_method}
+                if matchmaking_method is not None
+                else {}
+            ),
         )
 
     def test_initial_state(self):
@@ -74,6 +85,55 @@ class SorterTest(unittest.TestCase):
         self.assertEqual(session.progress.ready_count, 0)
         self.assertFalse(session.progress.ready)
         self.assertEqual(session.progress.percent, 0.0)
+
+    def test_switching_matchmaking_method_keeps_pair_until_next_vote(self):
+        self.sync(["A", "B", "C", "D"])
+
+        calls = []
+        with patch.dict(MATCHMAKING_METHODS, {}):
+            session = self.make_session()
+            current_pair = (session.left.track_key, session.right.track_key)
+            next_pair = tuple(
+                key for key in ("A", "B", "C", "D") if key not in current_pair
+            )
+
+            def fixed_pair(_candidates, **_kwargs):
+                calls.append(True)
+                return next_pair
+
+            method = MatchmakingMethod("fixed", "Para testowa", fixed_pair)
+            MATCHMAKING_METHODS["fixed"] = method
+
+            self.assertTrue(session.set_matchmaking_method("fixed"))
+            self.assertEqual(
+                (session.left.track_key, session.right.track_key), current_pair
+            )
+            self.assertEqual(calls, [])
+
+            session.record_vote("draw")
+
+        self.assertEqual(session.matchmaking_method, "fixed")
+        self.assertEqual(calls, [True])
+        self.assertEqual((session.left.track_key, session.right.track_key), next_pair)
+
+    def test_mini_tournament_rotates_after_configured_number_of_votes(self):
+        self.sync(["A", "B", "C", "D"])
+
+        with patch("matcher.MINI_TOURNAMENT_TRACK_COUNT", 2), patch(
+            "matcher.MINI_TOURNAMENT_GAMES", 1
+        ):
+            session = self.make_session(
+                seed=1, matchmaking_method=MINI_TOURNAMENT_METHOD
+            )
+            first_tournament = session._matchmaking_state.tournament_track_keys
+
+            session.record_vote("draw")
+
+            second_tournament = session._matchmaking_state.tournament_track_keys
+
+        self.assertNotEqual(first_tournament, second_tournament)
+        self.assertEqual(session._matchmaking_state.tournament_games_played, 0)
+        self.assertEqual(len(second_tournament), 2)
 
     def test_vote_updates_elo_and_selects_new_pair(self):
         self.sync(["A", "B", "C", "D", "E"])

@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from covers import CoverCache
 from defaults import SEED_MIN_RATING, TITLE_SANITIZE_DASHES, TITLE_SANITIZE_WORDS
+from matcher import get_matchmaking_method, get_matchmaking_methods
 from playback import PlaybackController, PlaybackError
 from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
 from seeding import position_offsets
@@ -55,8 +56,9 @@ RANKING_ROW_HEIGHT = 28
 RANKING_COVER_SIZE = 16
 RANKING_PADDING_X = 10
 RANKING_COVER_GAP = 8
-RANKING_ELO_WIDTH = 48
+RANKING_ELO_WIDTH = 82
 RANKING_ELO_GAP = 8
+RANKING_HEADER_HEIGHT = 24
 # F15: numer pozycji jest w obu trybach; strzalka tylko w "Wstepnie posortowana".
 RANKING_POSITION_COLUMN_WIDTH = 34
 RANKING_POSITION_GAP = 6
@@ -216,6 +218,17 @@ def format_ranking_label(track) -> str:
     return f"{artist} - {title}"
 
 
+def format_ranking_elo(track) -> str:
+    """ELO oraz liczba porownan utworu."""
+    elo, games = format_ranking_elo_parts(track)
+    return f"{elo} {games}"
+
+
+def format_ranking_elo_parts(track) -> Tuple[str, str]:
+    """Oddziela ELO od licznika gier, by mozna je bylo kolorowac niezaleznie."""
+    return format_elo(track.rating), f"({int(track.games)})"
+
+
 def format_ranking_position(position: int) -> str:
     """Aktualna pozycja 1-based do prawej kolumny o stalej szerokosci 4 znakow."""
     return f"{int(position):>4d}"
@@ -244,8 +257,8 @@ def ranking_elo_color(
 ) -> str:
     """Kolor ELO w rankingu.
 
-    - zielony/czerwony dla dwoch utworow z ostatniego porownania (przekazany
-      `highlight`), kolor znika przy nastepnym porownaniu,
+    - kolor `highlight` dla utworow z ostatniego porownania, znika przy
+      nastepnym porownaniu (zielony/czerwony dla wyboru, zolty dla remisu),
     - zolty dla utworow z domyslnym ELO (0 gier, rating startowy),
     - neutralny dla pozostalych.
     """
@@ -436,6 +449,17 @@ class SortView:
         self.auto_open_var = tk.BooleanVar(
             master=self.root, value=self._load_auto_open_preference()
         )
+        matchmaking_methods = get_matchmaking_methods()
+        self._matchmaking_label_to_key = {
+            method.label: method.key for method in matchmaking_methods
+        }
+        current_matchmaking_method = get_matchmaking_method(
+            self.session.matchmaking_method
+        )
+        self.matchmaking_var = tk.StringVar(
+            master=self.root, value=current_matchmaking_method.label
+        )
+        self._matchmaking_labels = [method.label for method in matchmaking_methods]
 
         self.cards: Dict[str, dict] = {}
         self._card_images: Dict[str, ImageTk.PhotoImage] = {}
@@ -861,6 +885,25 @@ class SortView:
                 padx=4,
             )
             self.auto_open_checkbox.pack(side="left", padx=(0, 10))
+        self.matchmaking_label = tk.Label(
+            pause_controls,
+            text="Dobór par:",
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=BASE_BG,
+        )
+        self.matchmaking_label.pack(side="left", padx=(0, 4))
+        self.matchmaking_selector = ttk.Combobox(
+            pause_controls,
+            textvariable=self.matchmaking_var,
+            values=self._matchmaking_labels,
+            state="readonly",
+            width=31,
+        )
+        self.matchmaking_selector.pack(side="left", padx=(0, 10))
+        self.matchmaking_selector.bind(
+            "<<ComboboxSelected>>", self._on_matchmaking_selected
+        )
         self.auto_pause_checkbox = tk.Checkbutton(
             pause_controls,
             text="Auto-pauza",
@@ -1090,6 +1133,17 @@ class SortView:
         list_frame = tk.Frame(panel, bg=PANEL_BG)
         list_frame.pack(fill="both", expand=True, padx=(8, 4), pady=(0, 8))
 
+        header_canvas = tk.Canvas(
+            list_frame,
+            bg=PANEL_BG,
+            highlightthickness=0,
+            bd=0,
+            width=RANKING_CANVAS_WIDTH,
+            height=RANKING_HEADER_HEIGHT,
+        )
+        header_canvas.pack(fill="x")
+        self.ranking_header_canvas = header_canvas
+
         canvas = tk.Canvas(
             list_frame,
             bg=PANEL_BG,
@@ -1255,6 +1309,12 @@ class SortView:
         canvas.delete("all")
         self._ranking_photo_items = {}
 
+        presorted = (
+            self.session.repo.get_playlist_rating_mode(self.session.playlist_id)
+            == "presorted"
+        )
+        self._render_ranking_headers(presorted)
+
         if not rows:
             canvas.create_text(
                 RANKING_CANVAS_WIDTH // 2,
@@ -1275,10 +1335,6 @@ class SortView:
         if self.session.right is not None:
             current_keys.add(self.session.right.track_key)
         initial_rating = self.session.elo_config.initial_rating
-        presorted = (
-            self.session.repo.get_playlist_rating_mode(self.session.playlist_id)
-            == "presorted"
-        )
         start_positions = (
             self.session.repo.get_ranking_start_positions(self.session.playlist_id)
             if presorted
@@ -1371,11 +1427,27 @@ class SortView:
                 initial_rating,
                 self._ranking_highlights.get(track.track_key),
             )
+            elo_text, games_text = format_ranking_elo_parts(track)
+            elo_right_x = (
+                RANKING_CANVAS_WIDTH
+                - RANKING_PADDING_X
+                - self._ranking_elo_font.measure(games_text)
+                - self._ranking_elo_font.measure(" ")
+            )
             canvas.create_text(
                 RANKING_CANVAS_WIDTH - RANKING_PADDING_X,
                 center_y,
                 anchor="e",
-                text=format_elo(track.rating),
+                text=games_text,
+                font=self._ranking_elo_font,
+                fill=TEXT,
+                tags=("ranking_games", f"key:{track.track_key}"),
+            )
+            canvas.create_text(
+                elo_right_x,
+                center_y,
+                anchor="e",
+                text=elo_text,
                 font=self._ranking_elo_font,
                 fill=color,
                 tags=("ranking_elo", f"key:{track.track_key}"),
@@ -1390,6 +1462,39 @@ class SortView:
             canvas.yview_moveto(max(0.0, min(old_view, max_top)))
         else:
             canvas.yview_moveto(0.0)
+
+    def _render_ranking_headers(self, presorted: bool) -> None:
+        canvas = self.ranking_header_canvas
+        canvas.delete("all")
+        text_x = RANKING_PRESORTED_TEXT_X if presorted else RANKING_TEXT_X
+        center_y = RANKING_HEADER_HEIGHT // 2
+        canvas.create_text(
+            RANKING_POSITION_RIGHT_X,
+            center_y,
+            anchor="e",
+            text="Nr",
+            font=self._small_font,
+            fill=MUTED,
+            tags=("ranking_header", "ranking_position_header"),
+        )
+        canvas.create_text(
+            text_x,
+            center_y,
+            anchor="w",
+            text="Utwór",
+            font=self._small_font,
+            fill=MUTED,
+            tags=("ranking_header", "ranking_track_header"),
+        )
+        canvas.create_text(
+            RANKING_CANVAS_WIDTH - RANKING_PADDING_X,
+            center_y,
+            anchor="e",
+            text="ELO (gry)",
+            font=self._small_font,
+            fill=MUTED,
+            tags=("ranking_header", "ranking_elo_header"),
+        )
 
     def _bind_events(self) -> None:
         if getattr(self, "_manage_window", True):
@@ -2074,6 +2179,21 @@ class SortView:
         )
         self._load_cover(side, track)
 
+    def _on_matchmaking_selected(self, _event=None) -> None:
+        if self._publishing:
+            current_method = get_matchmaking_method(
+                self.session.matchmaking_method
+            )
+            self.matchmaking_var.set(current_method.label)
+            return
+        method_key = self._matchmaking_label_to_key.get(self.matchmaking_var.get())
+        if method_key is None:
+            return
+        if not self.session.set_matchmaking_method(method_key):
+            return
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+
     def _vote(self, side: str) -> None:
         if self._publishing:
             return
@@ -2102,7 +2222,10 @@ class SortView:
             # Powiadomienie o resecie znika po nastepnym udanym porownaniu.
             self._set_reset_status("", MUTED)
         if result.is_draw:
-            self._ranking_highlights = {}
+            self._ranking_highlights = {
+                left_track.track_key: WARN,
+                right_track.track_key: WARN,
+            }
             self.last_vote_var.set(
                 f"Ostatnie porównanie: remis — {left_track.name} • {right_track.name}"
             )
