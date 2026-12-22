@@ -247,11 +247,25 @@ class PlaybackControllerTest(unittest.TestCase):
 
 
 class FakeClient:
-    def __init__(self, devices_payload=None, devices_error=None):
+    def __init__(
+        self,
+        devices_payload=None,
+        devices_error=None,
+        market="PL",
+        me_error=None,
+        track_payloads=None,
+        track_error=None,
+    ):
         self.devices_payload = devices_payload
         self.devices_error = devices_error
+        self.market = market
+        self.me_error = me_error
+        self.track_payloads = dict(track_payloads or {})
+        self.track_error = track_error
         self.start_calls = []
         self.pause_calls = []
+        self.me_calls = 0
+        self.track_calls = []
         self.start_error = None
         self.pause_error = None
 
@@ -259,6 +273,23 @@ class FakeClient:
         if self.devices_error is not None:
             raise self.devices_error
         return self.devices_payload
+
+    def me(self):
+        self.me_calls += 1
+        if self.me_error is not None:
+            raise self.me_error
+        return {"country": self.market}
+
+    def track(self, track_id, market=None):
+        self.track_calls.append((track_id, market))
+        if self.track_error is not None:
+            raise self.track_error
+        if track_id in self.track_payloads:
+            payload = self.track_payloads[track_id]
+            if isinstance(payload, Exception):
+                raise payload
+            return payload
+        return {"id": track_id, "is_playable": True}
 
     def start_playback(self, **kwargs):
         self.start_calls.append(kwargs)
@@ -346,6 +377,71 @@ class SpotifyServicePlaybackTest(unittest.TestCase):
                 }
             ],
         )
+
+    def test_play_track_blocks_market_unavailable_track_with_reason(self):
+        client = FakeClient(
+            track_payloads={
+                "T1": {
+                    "id": "T1",
+                    "is_playable": False,
+                    "restrictions": {"reason": "market"},
+                }
+            }
+        )
+        service = make_service(client)
+        with self.assertRaises(PlaybackError) as ctx:
+            service.play_track("PL1", "spotify:track:T1", "dev1", 0)
+        self.assertEqual(ctx.exception.code, "unavailable")
+        self.assertIn("rynku Spotify", ctx.exception.message)
+        self.assertIn("PL", ctx.exception.message)
+        self.assertEqual(client.track_calls, [("T1", "PL")])
+        self.assertEqual(client.start_calls, [])
+        self.assertEqual(client.me_calls, 1)
+
+        # Wynik sprawdzenia jest cache'owany per URI (kolejna proba bez API).
+        with self.assertRaises(PlaybackError) as ctx2:
+            service.play_track("PL1", "spotify:track:T1", "dev2", 0)
+        self.assertEqual(ctx2.exception.code, "unavailable")
+        self.assertEqual(client.track_calls, [("T1", "PL")])
+        self.assertEqual(client.me_calls, 1)
+        self.assertEqual(client.start_calls, [])
+
+    def test_play_track_blocks_unavailable_without_market_restriction(self):
+        client = FakeClient(
+            track_payloads={"T1": {"id": "T1", "is_playable": False}}
+        )
+        with self.assertRaises(PlaybackError) as ctx:
+            make_service(client).play_track(
+                "PL1", "spotify:track:T1", "dev1", 0
+            )
+        self.assertEqual(ctx.exception.code, "unavailable")
+        self.assertIn("niedostępny", ctx.exception.message)
+        self.assertIn("PL", ctx.exception.message)
+        self.assertEqual(client.start_calls, [])
+
+    def test_play_track_check_errors_or_missing_signal_do_not_block(self):
+        cases = (
+            FakeClient(me_error=spotify_error(500, "Me failed")),
+            FakeClient(track_error=spotify_error(500, "Track failed")),
+            FakeClient(track_payloads={"T1": {"id": "T1"}}),
+            FakeClient(track_payloads={"T1": {"id": "T1", "is_playable": None}}),
+            FakeClient(track_payloads={"T1": {"id": "T1", "is_playable": True}}),
+        )
+        for idx, client in enumerate(cases):
+            with self.subTest(case=idx):
+                make_service(client).play_track(
+                    "PL1", "spotify:track:T1", "dev1", 0
+                )
+                self.assertEqual(len(client.start_calls), 1)
+
+    def test_play_track_skips_availability_check_for_non_track_uri(self):
+        client = FakeClient()
+        make_service(client).play_track(
+            "PL1", "spotify:episode:E1", "dev1", 0
+        )
+        self.assertEqual(client.me_calls, 0)
+        self.assertEqual(client.track_calls, [])
+        self.assertEqual(len(client.start_calls), 1)
 
     def test_pause_playback_passes_device_id(self):
         client = FakeClient()

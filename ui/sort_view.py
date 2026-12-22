@@ -57,7 +57,12 @@ RANKING_PADDING_X = 10
 RANKING_COVER_GAP = 8
 RANKING_ELO_WIDTH = 48
 RANKING_ELO_GAP = 8
-RANKING_TEXT_X = RANKING_PADDING_X + RANKING_COVER_SIZE + RANKING_COVER_GAP
+# F15: numer pozycji jest w obu trybach; strzalka tylko w "Wstepnie posortowana".
+RANKING_POSITION_COLUMN_WIDTH = 34
+RANKING_POSITION_GAP = 6
+RANKING_POSITION_RIGHT_X = RANKING_PADDING_X + RANKING_POSITION_COLUMN_WIDTH
+RANKING_DEFAULT_COVER_X = RANKING_POSITION_RIGHT_X + RANKING_POSITION_GAP
+RANKING_TEXT_X = RANKING_DEFAULT_COVER_X + RANKING_COVER_SIZE + RANKING_COVER_GAP
 RANKING_TEXT_MAX_WIDTH = (
     RANKING_CANVAS_WIDTH
     - RANKING_TEXT_X
@@ -65,12 +70,8 @@ RANKING_TEXT_MAX_WIDTH = (
     - RANKING_ELO_GAP
     - RANKING_PADDING_X
 )
-# F15: dodatkowe kolumny (pozycja + strzałka) w trybie "Wstępnie posortowana".
-RANKING_POSITION_COLUMN_WIDTH = 34
-RANKING_POSITION_GAP = 6
 RANKING_ARROW_WIDTH = 12
 RANKING_ARROW_GAP = 6
-RANKING_POSITION_RIGHT_X = RANKING_PADDING_X + RANKING_POSITION_COLUMN_WIDTH
 RANKING_ARROW_CENTER_X = (
     RANKING_POSITION_RIGHT_X + RANKING_POSITION_GAP + RANKING_ARROW_WIDTH // 2
 )
@@ -1283,7 +1284,9 @@ class SortView:
             if presorted
             else {}
         )
-        cover_x = RANKING_PRESORTED_COVER_X if presorted else RANKING_PADDING_X
+        cover_x = (
+            RANKING_PRESORTED_COVER_X if presorted else RANKING_DEFAULT_COVER_X
+        )
         text_x = RANKING_PRESORTED_TEXT_X if presorted else RANKING_TEXT_X
         text_max_width = (
             RANKING_PRESORTED_TEXT_MAX_WIDTH if presorted else RANKING_TEXT_MAX_WIDTH
@@ -1304,16 +1307,17 @@ class SortView:
                     tags=("ranking_current", f"key:{track.track_key}"),
                 )
 
+            # Numer porzadkowy jest w obu trybach; strzalka tylko w presorted.
+            canvas.create_text(
+                RANKING_POSITION_RIGHT_X,
+                center_y,
+                anchor="e",
+                text=format_ranking_position(position),
+                font=self._ranking_font,
+                fill=TEXT,
+                tags=("ranking_position", f"key:{track.track_key}"),
+            )
             if presorted:
-                canvas.create_text(
-                    RANKING_POSITION_RIGHT_X,
-                    center_y,
-                    anchor="e",
-                    text=format_ranking_position(position),
-                    font=self._ranking_font,
-                    fill=TEXT,
-                    tags=("ranking_position", f"key:{track.track_key}"),
-                )
                 arrow, arrow_color = ranking_position_arrow(
                     position, start_positions.get(track.track_key)
                 )

@@ -20,6 +20,18 @@ def _coerce_int(value: Any) -> Optional[int]:
         return None
 
 
+def _track_id_from_uri(uri: Any) -> Optional[str]:
+    """Zwraca ID utworu z URI `spotify:track:<id>` (inne URI -> None)."""
+    text = str(uri or "").strip()
+    prefix = "spotify:track:"
+    if not text.startswith(prefix):
+        return None
+    track_id = text[len(prefix):].strip()
+    if not track_id or ":" in track_id:
+        return None
+    return track_id
+
+
 def _playlist_total(meta: Any) -> Optional[int]:
     """Odczyta liczbe pozycji playlisty z metadanych (tracks.total / items.total)."""
     if not isinstance(meta, Mapping):
@@ -390,6 +402,9 @@ class SpotifyService:
             open_browser=True,
         )
         self._client = spotipy.Spotify(auth_manager=self._auth)
+        self._market: Optional[str] = None
+        self._market_checked = False
+        self._playability_cache: Dict[str, Optional[str]] = {}
 
     def list_user_playlists(
         self, on_progress: Optional[Callable[[int, Optional[int]], None]] = None
@@ -494,6 +509,74 @@ class SpotifyService:
             )
         return result
 
+    def _get_user_market(self) -> Optional[str]:
+        """Kraj rynku uzytkownika z profilu Spotify (raz na sesje, gdy sie uda)."""
+        if getattr(self, "_market_checked", False):
+            return getattr(self, "_market", None)
+        try:
+            profile = self._client.me()
+        except SpotifyException:
+            return None
+        if not isinstance(profile, Mapping):
+            return None
+        self._market_checked = True
+        country = str(profile.get("country") or "").strip().upper()
+        self._market = country or None
+        return self._market
+
+    def _check_track_playable(self, track_uri: str) -> None:
+        """F16: blokuje playback tylko przy wiarygodnym sygnale API.
+
+        Sprawdza `is_playable` dla rynku uzytkownika. Utwory oznaczone jako
+        niedostepne (np. `is_playable=False`, `restrictions.reason="market"`)
+        dostaja czytelny powod zamiast wywolania `start_playback`. Brak danych,
+        blad sprawdzania lub zwykle utwory/epizody -> brak blokady.
+        """
+        track_id = _track_id_from_uri(track_uri)
+        if not track_id:
+            return
+        cache = getattr(self, "_playability_cache", None)
+        if cache is None:
+            cache = {}
+            self._playability_cache = cache
+        if track_uri in cache:
+            reason = cache[track_uri]
+            if reason:
+                raise PlaybackError(reason, "unavailable")
+            return
+
+        market = self._get_user_market()
+        if not market:
+            return
+        try:
+            raw = self._client.track(track_id, market=market)
+        except SpotifyException:
+            return
+        if not isinstance(raw, Mapping):
+            return
+        if "is_playable" not in raw or raw.get("is_playable") is None:
+            return
+        if bool(raw.get("is_playable")):
+            cache[track_uri] = None
+            return
+
+        restrictions = raw.get("restrictions")
+        reason_code = ""
+        if isinstance(restrictions, Mapping):
+            reason_code = str(restrictions.get("reason") or "").strip().lower()
+        if reason_code == "market":
+            message = (
+                "Utwór nie jest dostępny w Twoim rynku Spotify "
+                f"(kraj: {market})."
+            )
+        else:
+            message = (
+                "Spotify oznacza ten utwór jako niedostępny do odtworzenia "
+                f"(kraj: {market})."
+            )
+        cache[track_uri] = message
+        raise PlaybackError(message, "unavailable")
+
     def play_track(
         self,
         playlist_id: str,
@@ -502,6 +585,7 @@ class SpotifyService:
         position_ms: int = 0,
     ) -> None:
         """Odtwarza utwor w kontekscie playlisty od podanej pozycji."""
+        self._check_track_playable(track_uri)
         try:
             self._client.start_playback(
                 device_id=device_id,

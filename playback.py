@@ -8,6 +8,7 @@ from typing import List
 # - "local"           plik lokalny (playback nigdy nie dziala)
 # - "device"          brak aktywnego/znanego urzadzenia -> warto pobrac liste i sprobowac inne
 # - "premium_required" konto bez Premium
+# - "unavailable"     utwor niedostepny w rynku uzytkownika (is_playable=False)
 # - "restricted"      utwor/urzadzenie zablokowane przez Spotify
 # - "auth"            wygasla autoryzacja
 # - "rate_limit"      limit zapytan Spotify
