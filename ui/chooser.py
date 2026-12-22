@@ -55,7 +55,7 @@ def format_playlist_meta(summary: PlaylistSummary) -> str:
 
 
 LIST_LOADING_TITLE = "Ładowanie listy playlist"
-LIST_LOADING_INITIAL_STATUS = "Pobieranie listy playlist ze Spotify…"
+LIST_LOADING_INITIAL_STATUS = "Łączenie ze Spotify…"
 PLAYLIST_LOADING_INITIAL_STATUS = "Pobieranie danych playlisty…"
 
 

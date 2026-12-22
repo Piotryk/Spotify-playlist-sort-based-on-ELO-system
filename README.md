@@ -30,7 +30,7 @@ W PowerShell, w katalogu projektu:
 
 Możesz odtwarzać utwory od początku lub od 1:00, pauzować je i zresetować ratingi. Checkbox **Auto-pauza** obok przycisku pauzy domyślnie zatrzymuje playback po głosie lub remisie; po odznaczeniu odtwarzanie trwa dalej, a wybór jest zapamiętywany lokalnie.
 
-Przycisk **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify (pokazując ten sam ekran ładowania listy z liczbą playlist). Checkbox **Otwieraj na tej playliście** sprawia, że następny start pomija ekran wyboru i od razu otwiera sortowanie tej playlisty (listę playlist aplikacja i tak pobiera w tle, więc powrót do wyboru ma listę dostępną od razu).
+Przycisk **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify (pokazując ten sam ekran ładowania listy z liczbą playlist). Checkbox **Otwieraj na tej playliście** sprawia, że następny start pomija ekran wyboru i od razu otwiera sortowanie tej playlisty; lista playlist nie jest wtedy pobierana na starcie (jeśli wrócisz do wyboru playlist, zostanie pobrana z API). Ekran ładowania listy jest trzymany chwilę na ekranie, żeby siatka playlist pojawiała się bez pustego mrugnięcia i skoku układu.
 
 Skróty: `←` / `→` — wybór utworu; `↓` — remis; `Spacja` — pauza; `Shift` + `←` / `→` — odtwarzanie od początku; `Ctrl` + `←` / `→` — odtwarzanie od 1:00.
 

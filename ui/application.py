@@ -6,6 +6,7 @@ licznik zaladowanych utworow wybranej playlisty.
 
 import queue
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -40,8 +41,9 @@ from ui.chooser import (
     format_playlist_loading_title,
 )
 
-# Minimalny czas widocznosci ekranu ladowania listy przy powrocie z cache,
-# zeby uzytkownik zdazyl zobaczyc wskaznik i liczbe playlist.
+# Minimalny czas widocznosci ekranu ladowania listy (start / odswiezenie /
+# powrot z cache), zeby uzytkownik zdazyl zobaczyc wskaznik i liczbe playlist.
+MIN_LIST_LOADING_MS = 450
 CACHED_LIST_LOADING_MS = 450
 
 
@@ -80,7 +82,8 @@ class AppController:
         self._chooser_images: Dict[str, object] = {}
         self._list_token = 0
         self._playlist_token = 0
-        self._auto_pending = False
+        self._list_loading_started = 0.0
+        self._list_progress_seen = False
         # (playlist_id, presorted, nazwa, liczba_utworow)
         self._pending_open: Optional[Tuple[str, bool, Optional[str], Optional[int]]] = None
 
@@ -110,40 +113,55 @@ class AppController:
 
     def start(self) -> None:
         auto_id = self.repo.get_auto_open_playlist_id()
-        self._auto_pending = bool(auto_id)
         self._playlists = None
         self._playlists_error = None
         self._pending_open = None
         self._cancel_screen_job()
 
-        self._list_token += 1
-        list_token = self._list_token
-        playlist_token: Optional[int] = None
-        presorted = False
         if auto_id:
+            # "Otwieraj na tej playliście": pomijamy pobieranie listy playlist
+            # (F12 optymalizacja) — od razu ladujemy wybrana playliste.
+            self._list_token += 1
             presorted = (
                 self.repo.get_playlist_rating_mode(auto_id) == "presorted"
             )
+            name, total = self._saved_playlist_info(auto_id)
             self._playlist_token += 1
-            playlist_token = self._playlist_token
-            self._pending_open = (auto_id, presorted, None, None)
+            token = self._playlist_token
+            self._pending_open = (auto_id, presorted, name, total)
+            self._show_playlist_loading(name, total, on_cancel=None)
+            threading.Thread(
+                target=self._open_playlist_worker,
+                args=(token, auto_id, presorted),
+                daemon=True,
+            ).start()
+            self._poll_queues()
+            return
 
+        self._list_token += 1
+        list_token = self._list_token
         self._show_list_loading(LIST_LOADING_INITIAL_STATUS)
         threading.Thread(
             target=self._startup_worker,
-            args=(auto_id, presorted, list_token, playlist_token),
+            args=(list_token,),
             daemon=True,
         ).start()
         self._poll_queues()
 
-    def _startup_worker(
-        self,
-        auto_id: Optional[str],
-        presorted: bool,
-        list_token: int,
-        playlist_token: Optional[int],
-    ) -> None:
-        playlists: Optional[List[PlaylistSummary]] = None
+    def _saved_playlist_info(
+        self, playlist_id: str
+    ) -> Tuple[Optional[str], Optional[int]]:
+        """Nazwa i liczba pozycji playlisty z lokalnej bazy (dla auto-open)."""
+        try:
+            playlist = self.repo.get_playlist(playlist_id)
+            items = self.repo.get_playlist_items(playlist_id)
+        except Exception:
+            return None, None
+        if not playlist:
+            return None, None
+        return playlist.get("name") or None, len(items)
+
+    def _startup_worker(self, list_token: int) -> None:
         try:
             playlists = self.service.list_user_playlists(
                 on_progress=lambda loaded, total: self._queue.put(
@@ -160,27 +178,6 @@ class AppController:
                     self._format_error(exc, "listy playlist"),
                 )
             )
-        if auto_id:
-            try:
-                data = self._sync_playlist(
-                    auto_id,
-                    presorted,
-                    on_progress=lambda loaded, total: self._queue.put(
-                        ("playlist_progress", playlist_token, loaded, total)
-                    ),
-                )
-                self._queue.put(
-                    ("playlist_ready", playlist_token, auto_id, data.name)
-                )
-            except Exception as exc:
-                self._queue.put(
-                    (
-                        "playlist_error",
-                        playlist_token,
-                        auto_id,
-                        self._format_error(exc, "playlisty"),
-                    )
-                )
 
     def _list_worker(self, token: int) -> None:
         try:
@@ -202,7 +199,6 @@ class AppController:
 
     def _refresh_playlists(self) -> None:
         self._cancel_screen_job()
-        self._auto_pending = False
         self._pending_open = None
         self._playlists = None
         self._playlists_error = None
@@ -293,7 +289,6 @@ class AppController:
     def _cancel_loading_open(self) -> None:
         self._playlist_token += 1
         self._pending_open = None
-        self._auto_pending = False
         self._return_to_chooser()
 
     def _return_to_chooser(self) -> None:
@@ -342,6 +337,7 @@ class AppController:
             or self._loading_phase != "list"
         ):
             return
+        self._list_progress_seen = True
         self._loading.set_progress(
             loaded, total, format_playlist_list_progress(loaded, total)
         )
@@ -374,44 +370,27 @@ class AppController:
         else:
             self._playlists = None
             self._playlists_error = error
-        if self._auto_pending:
-            # Start z "Otwieraj na tej playliście": lista wlasnie dotarla,
-            # wiec mozemy pokazac nazwe i liczbe utworow wybranej playlisty.
-            if (
-                playlists is not None
-                and self._pending_open is not None
-                and self._screen == "loading"
-            ):
-                playlist_id, presorted, _name, _total = self._pending_open
-                summary = next(
-                    (p for p in playlists if p.playlist_id == playlist_id),
-                    None,
-                )
-                name = summary.name if summary is not None else None
-                total = summary.track_count if summary is not None else None
-                self._pending_open = (playlist_id, presorted, name, total)
-                self._show_playlist_loading(
-                    name,
-                    total,
-                    on_cancel=(
-                        self._cancel_loading_open
-                        if self._playlists is not None
-                        else None
-                    ),
-                )
-            elif (
-                playlists is None
-                and self._screen == "loading"
-                and self._loading_phase == "list"
-            ):
-                # Lista playlist nie doszla, ale auto-open playlisty trwa —
-                # pokazujemy ladowanie playlisty (bez nazwy i licznika).
-                self._show_playlist_loading(None, None, on_cancel=None)
-            return
         if self._screen != "loading" or self._loading_phase != "list":
             return
         if playlists is not None:
-            self._show_chooser()
+            if not self._list_progress_seen and self._loading is not None:
+                count = len(playlists)
+                self._loading.set_progress(
+                    count,
+                    count,
+                    format_playlist_list_progress(count, count),
+                )
+            # Budujemy siatke pod nakladka loadingu (loading caly czas widoczny),
+            # a potem trzymamy go co najmniej MIN_LIST_LOADING_MS.
+            self._build_chooser_under_loading()
+            elapsed_ms = (time.monotonic() - self._list_loading_started) * 1000.0
+            remaining_ms = int(max(0.0, MIN_LIST_LOADING_MS - elapsed_ms))
+            if remaining_ms > 0:
+                self._screen_job = self.root.after(
+                    remaining_ms, self._finish_list_loading
+                )
+            else:
+                self._reveal_chooser()
         else:
             self._show_loading_error(
                 error or "Nie udało się pobrać listy playlist.",
@@ -419,12 +398,21 @@ class AppController:
                 title="Nie udało się pobrać listy playlist",
             )
 
+    def _finish_list_loading(self) -> None:
+        self._screen_job = None
+        if (
+            self._screen != "loading"
+            or self._loading_phase != "list"
+            or self._chooser is None
+        ):
+            return
+        self._reveal_chooser()
+
     def _handle_playlist_ready(
         self, token: int, playlist_id: str, name: str
     ) -> None:
         if token != self._playlist_token:
             return
-        self._auto_pending = False
         if self._screen != "loading":
             return
         self._open_sort_app(playlist_id, name)
@@ -434,7 +422,6 @@ class AppController:
     ) -> None:
         if token != self._playlist_token:
             return
-        self._auto_pending = False
         if self._playlists is not None:
             back: Optional[Callable[[], None]] = self._return_to_chooser
             back_text = "Wróć do wyboru playlist"
@@ -479,7 +466,9 @@ class AppController:
             status=status,
             on_cancel=on_cancel,
         )
-        self._loading.pack(fill="both", expand=True)
+        # Nakladka na calym oknie: mozna pod nia zbudowac i ulozyc nowy widok,
+        # a dopiero potem ja usunac (brak pustego mrugniecia, F12).
+        self._loading.place(x=0, y=0, relwidth=1, relheight=1)
         self._screen = "loading"
 
     def _show_list_loading(
@@ -488,6 +477,8 @@ class AppController:
         on_cancel: Optional[Callable[[], None]] = None,
     ) -> None:
         self._loading_phase = "list"
+        self._list_loading_started = time.monotonic()
+        self._list_progress_seen = False
         self._show_loading_screen(LIST_LOADING_TITLE, status, on_cancel=on_cancel)
 
     def _show_playlist_loading(
@@ -524,22 +515,39 @@ class AppController:
         """Ekran ladowania listy przy powrocie z cache (bez zapytan do API)."""
         self._playlist_token += 1
         self._pending_open = None
-        self._auto_pending = False
         self._show_list_loading("")
         self._loading_phase = "cached_list"
         total = len(self._playlists or [])
         self._loading.set_progress(
             total, total, format_playlist_list_progress(total, total)
         )
-        self._screen_job = self.root.after(
-            CACHED_LIST_LOADING_MS, self._finish_cached_chooser
-        )
+        # Najpierw pozwalamy narysowac ekran ladowania, potem budujemy siatke
+        # pod nakladka i zdejmujemy ja po co najmniej CACHED_LIST_LOADING_MS.
+        self._screen_job = self.root.after(40, self._build_cached_chooser)
 
-    def _finish_cached_chooser(self) -> None:
+    def _build_cached_chooser(self) -> None:
         self._screen_job = None
         if self._screen != "loading" or self._loading_phase != "cached_list":
             return
-        self._show_chooser()
+        self._build_chooser_under_loading()
+        elapsed_ms = (time.monotonic() - self._list_loading_started) * 1000.0
+        remaining_ms = int(max(0.0, CACHED_LIST_LOADING_MS - elapsed_ms))
+        if remaining_ms > 0:
+            self._screen_job = self.root.after(
+                remaining_ms, self._finish_cached_chooser
+            )
+        else:
+            self._finish_cached_chooser()
+
+    def _finish_cached_chooser(self) -> None:
+        self._screen_job = None
+        if (
+            self._screen != "loading"
+            or self._loading_phase != "cached_list"
+            or self._chooser is None
+        ):
+            return
+        self._reveal_chooser()
 
     def _show_loading_error(
         self,
@@ -561,12 +569,16 @@ class AppController:
         self._loading_phase = "error"
         self._screen = "loading"
 
-    def _show_chooser(self, notice: Optional[str] = None) -> None:
-        self._cancel_screen_job()
-        self._destroy_screen_frames()
-        self._loading_phase = "none"
+    def _build_chooser_under_loading(self, notice: Optional[str] = None) -> None:
+        """Buduje siatke playlist pod nakladka loadingu (jeszcze jej nie zdejmuje)."""
+        if self._chooser is not None:
+            try:
+                self._chooser.destroy()
+            except tk.TclError:
+                pass
+            self._chooser = None
         self.root.title("Spotify Sorter ELO — wybór playlisty")
-        self._chooser = PlaylistChooser(
+        chooser = PlaylistChooser(
             self.root,
             playlists=self._playlists or [],
             last_playlist_id=self.repo.get_last_playlist_id(),
@@ -576,11 +588,35 @@ class AppController:
             image_cache=self._chooser_images,
             notice=notice,
         )
-        self._chooser.pack(fill="both", expand=True)
+        self._chooser = chooser
+        chooser.pack(fill="both", expand=True)
+        loading = self._loading
+        if loading is not None:
+            # Podnies nakladke i ulóz siatke pod nia; loading pozostaje widoczny
+            # az do gotowosci nowego widoku (brak pustego mrugniecia, F12).
+            try:
+                loading.lift()
+                self.root.update_idletasks()
+            except tk.TclError:
+                pass
+
+    def _reveal_chooser(self) -> None:
+        """Zdejmuje nakladke loadingu odslaniajac gotowa siatke playlist."""
+        if self._chooser is None:
+            return
+        loading = self._loading
+        if loading is not None:
+            try:
+                loading.destroy()
+            except tk.TclError:
+                pass
+            if self._loading is loading:
+                self._loading = None
+        self._loading_phase = "none"
         self._screen = "chooser"
 
     def _open_sort_app(self, playlist_id: str, name: str) -> None:
-        self._destroy_screen_frames()
+        loading = self._loading
         try:
             session = SortSession(
                 self.repo, playlist_id, elo_config=self.elo_config
@@ -592,7 +628,7 @@ class AppController:
                 playlist_id,
                 initial_rating=self.elo_config.initial_rating,
             )
-            self._sort_app = SortApp(
+            sort_app = SortApp(
                 self.root,
                 session=session,
                 playlist_name=name,
@@ -604,16 +640,44 @@ class AppController:
                 on_back=self._back_to_chooser,
                 manage_window=False,
             )
+            self._sort_app = sort_app
+            if loading is not None:
+                # Widok sortowania jest budowany pod nakladka loadingu.
+                loading.lift()
+                self.root.update_idletasks()
+                loading.destroy()
+                if self._loading is loading:
+                    self._loading = None
         except Exception as exc:
             self._sort_app = None
-            self._show_loading_screen("Nie udało się załadować playlisty", "")
-            self._show_loading_error(
-                f"Nie udało się przygotować sortowania playlisty: {exc}",
-                retry=self._retry_pending_open,
-                back=self._return_to_chooser,
-            )
+            if loading is not None:
+                for child in list(self.root.winfo_children()):
+                    if child is loading:
+                        continue
+                    try:
+                        child.destroy()
+                    except tk.TclError:
+                        pass
+                self._screen = "loading"
+                self._show_loading_error(
+                    f"Nie udało się przygotować sortowania playlisty: {exc}",
+                    retry=self._retry_pending_open,
+                    back=self._return_to_chooser,
+                    title="Nie udało się załadować playlisty",
+                )
+            else:
+                self._show_loading_screen(
+                    "Nie udało się załadować playlisty", ""
+                )
+                self._show_loading_error(
+                    f"Nie udało się przygotować sortowania playlisty: {exc}",
+                    retry=self._retry_pending_open,
+                    back=self._return_to_chooser,
+                    title="Nie udało się załadować playlisty",
+                )
             return
         self._screen = "sort"
+        self._loading_phase = "none"
 
     def _back_to_chooser(self) -> None:
         if self._sort_app is None:
