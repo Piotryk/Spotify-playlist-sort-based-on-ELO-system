@@ -3,16 +3,26 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from defaults import (
+    INITIAL_RATING,
+    K_MID,
+    K_OLD,
+    K_YOUNG,
+    MID_UNTIL,
+    MIN_GAMES,
+    YOUNG_UNTIL,
+)
+
 
 @dataclass(frozen=True)
 class EloConfig:
-    initial_rating: float = 1500.0
-    min_games: int = 5
-    k_young: float = 40.0
-    k_mid: float = 20.0
-    k_old: float = 10.0
-    young_until: int = 10
-    mid_until: int = 30
+    initial_rating: float = INITIAL_RATING
+    min_games: int = MIN_GAMES
+    k_young: float = K_YOUNG
+    k_mid: float = K_MID
+    k_old: float = K_OLD
+    young_until: int = YOUNG_UNTIL
+    mid_until: int = MID_UNTIL
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from defaults import INITIAL_RATING
 from models import PlaylistItem, Rating, SyncResult
 
 
@@ -50,7 +51,7 @@ def build_target_order(
 
     def sort_key(item: PlaylistItem) -> Tuple[float, int, int]:
         rating = ratings_by_key.get(item.track_key)
-        value = float(rating.rating) if rating is not None else 1500.0
+        value = float(rating.rating) if rating is not None else INITIAL_RATING
         wins = int(rating.wins) if rating is not None else 0
         return (-value, -wins, int(item.position))
 
@@ -143,7 +144,7 @@ def describe_sync_changes(sync: SyncResult) -> str:
 
 
 class Publisher:
-    def __init__(self, service, repository, playlist_id: str, initial_rating: float = 1500.0):
+    def __init__(self, service, repository, playlist_id: str, initial_rating: float = INITIAL_RATING):
         self.service = service
         self.repository = repository
         self.playlist_id = playlist_id

@@ -5,6 +5,8 @@ Czysta logika bez I/O: liste pozycji zamienia na ratingi primary.
 
 from typing import Dict, Iterable, List
 
+from defaults import INITIAL_RATING, SEED_MIN_RATING
+
 
 def position_offsets(count: int) -> List[int]:
     """Zwraca przesuniecia ELO wzgledem `initial_rating` dla `count` utworow.
@@ -21,12 +23,13 @@ def position_offsets(count: int) -> List[int]:
 
 def position_ratings(
     ordered_track_keys: Iterable[str],
-    initial_rating: float = 1500.0,
+    initial_rating: float = INITIAL_RATING,
 ) -> Dict[str, float]:
     """Mapuje klucze utworow (w kolejnosci playlisty) na ratingi startowe.
 
     Duplikaty (powtorzony `track_key`) sa zwijane: pozycje wyznacza pierwsze
-    wystapienie, a kolejne nie tworza dodatkowych odstepow.
+    wystapienie, a kolejne nie tworza dodatkowych odstepow. Dolny limit seeda
+    (`SEED_MIN_RATING`) dziala tylko tutaj, nie w obliczeniach ELO.
     """
     unique: List[str] = []
     seen = set()
@@ -37,4 +40,7 @@ def position_ratings(
         unique.append(key)
     offsets = position_offsets(len(unique))
     base = float(initial_rating)
-    return {key: base + offset for key, offset in zip(unique, offsets)}
+    floor = float(SEED_MIN_RATING)
+    return {
+        key: max(floor, base + offset) for key, offset in zip(unique, offsets)
+    }

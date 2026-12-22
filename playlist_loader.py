@@ -6,6 +6,7 @@ i - tylko gdy playlista nie ma zadnego porownania - nadanie ratingow startowych.
 
 from typing import Callable, Optional, Tuple
 
+from defaults import INITIAL_RATING
 from models import PlaylistData
 from repository import Repository
 from spotify_service import SpotifyService
@@ -16,7 +17,7 @@ def load_playlist(
     service: SpotifyService,
     playlist_id: str,
     presorted: bool,
-    initial_rating: float = 1500.0,
+    initial_rating: float = INITIAL_RATING,
     on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
 ) -> Tuple[PlaylistData, bool]:
     """Pobiera playliste, synchronizuje ja i stosuje seed tylko przy 0 porownan.

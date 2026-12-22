@@ -54,6 +54,16 @@ class PositionRatingsTest(unittest.TestCase):
     def test_empty_order_gives_empty_mapping(self):
         self.assertEqual(position_ratings([]), {})
 
+    def test_seed_floor_is_zero(self):
+        self.assertEqual(
+            position_ratings(["A", "B", "C", "D", "E"], initial_rating=1.0),
+            {"A": 3.0, "B": 2.0, "C": 1.0, "D": 0.0, "E": 0.0},
+        )
+        self.assertEqual(
+            position_ratings(["A", "B", "C", "D"], initial_rating=0.0),
+            {"A": 2.0, "B": 1.0, "C": 0.0, "D": 0.0},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

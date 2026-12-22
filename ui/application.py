@@ -84,6 +84,8 @@ class AppController:
         self._playlist_token = 0
         self._list_loading_started = 0.0
         self._list_progress_seen = False
+        # Stan checkboxa "Wstępnie posortowana" tylko na czas sesji aplikacji.
+        self._chooser_presorted = False
         # (playlist_id, presorted, nazwa, liczba_utworow)
         self._pending_open: Optional[Tuple[str, bool, Optional[str], Optional[int]]] = None
 
@@ -125,6 +127,7 @@ class AppController:
             presorted = (
                 self.repo.get_playlist_rating_mode(auto_id) == "presorted"
             )
+            self._chooser_presorted = presorted
             name, total = self._saved_playlist_info(auto_id)
             self._playlist_token += 1
             token = self._playlist_token
@@ -253,6 +256,7 @@ class AppController:
         total: Optional[int] = None,
     ) -> None:
         self._cancel_screen_job()
+        self._chooser_presorted = bool(presorted)
         self._playlist_token += 1
         token = self._playlist_token
         self._pending_open = (playlist_id, bool(presorted), name, total)
@@ -266,7 +270,11 @@ class AppController:
             daemon=True,
         ).start()
 
+    def _on_presorted_change(self, value: bool) -> None:
+        self._chooser_presorted = bool(value)
+
     def _on_playlist_selected(self, playlist_id: str, presorted: bool) -> None:
+        self._chooser_presorted = bool(presorted)
         name: Optional[str] = None
         total: Optional[int] = None
         for summary in self._playlists or []:
@@ -587,6 +595,8 @@ class AppController:
             on_refresh=self._refresh_playlists,
             image_cache=self._chooser_images,
             notice=notice,
+            presorted=self._chooser_presorted,
+            on_presorted_change=self._on_presorted_change,
         )
         self._chooser = chooser
         chooser.pack(fill="both", expand=True)

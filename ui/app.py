@@ -1,6 +1,7 @@
 """Okno Tkinter/ttk: porownywanie dwoch utworow, pasek postepu i status gotowosci."""
 
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -12,6 +13,7 @@ from typing import Callable, Dict, List, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from covers import CoverCache
+from defaults import SEED_MIN_RATING, TITLE_SANITIZE_DASHES, TITLE_SANITIZE_WORDS
 from playback import PlaybackController, PlaybackError
 from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
 from seeding import position_offsets
@@ -78,6 +80,15 @@ def format_duration(duration_ms: int) -> str:
     return f"{minutes}:{seconds:02d}"
 
 
+def format_elo(rating: float) -> str:
+    """ELO do prezentacji w UI: liczba calkowita (obliczenia zostaja float)."""
+    value = float(rating)
+    rounded = int(value + 0.5) if value >= 0 else int(value - 0.5)
+    if rounded == 0:
+        rounded = 0
+    return str(rounded)
+
+
 def format_reset_success(
     track_count: int,
     initial_rating: float,
@@ -92,9 +103,13 @@ def format_reset_success(
     if rating_mode == "presorted":
         if count > 0:
             offsets = position_offsets(count)
-            top = float(initial_rating) + offsets[0]
-            bottom = float(initial_rating) + offsets[-1]
-            detail = f"wg kolejności startowej ({top:.0f}–{bottom:.0f} ELO)"
+            floor = float(SEED_MIN_RATING)
+            top = max(floor, float(initial_rating) + offsets[0])
+            bottom = max(floor, float(initial_rating) + offsets[-1])
+            detail = (
+                f"wg kolejności startowej "
+                f"({format_elo(top)}–{format_elo(bottom)} ELO)"
+            )
         else:
             detail = "wg kolejności startowej"
         return (
@@ -103,19 +118,71 @@ def format_reset_success(
         )
     return (
         f"[{stamp}] Zresetowano ratingi: {count} utworów po "
-        f"{float(initial_rating):.0f} ELO. Kopia bazy: {backup}"
+        f"{format_elo(initial_rating)} ELO. Kopia bazy: {backup}"
     )
+
+
+def first_artist(artists) -> str:
+    """Pierwszy wykonawca z pola 'A, B, C' (tylko prezentacja, baza bez zmian)."""
+    text = " ".join(str(artists or "").split())
+    if not text:
+        return "Nieznany artysta"
+    return text.split(", ", 1)[0].strip() or "Nieznany artysta"
+
+
+_TITLE_PAREN_RE = re.compile(r"\(([^()]*)\)")
+_TITLE_SANITIZE_WORD_RE = re.compile(
+    "|".join(
+        rf"(?<!\w){re.escape(word)}(?!\w)"
+        for word in sorted(TITLE_SANITIZE_WORDS, key=len, reverse=True)
+    ),
+    re.IGNORECASE,
+)
+
+
+def _contains_title_sanitize_word(text: str) -> bool:
+    return _TITLE_SANITIZE_WORD_RE.search(str(text or "")) is not None
+
+
+def sanitize_title(title) -> str:
+    """Skraca tytul tylko w prezentacji: nawiasy i koncowy segment po myslniku."""
+    original = " ".join(str(title or "").split())
+    if not original:
+        return ""
+    text = _TITLE_PAREN_RE.sub(
+        lambda match: (
+            "" if _contains_title_sanitize_word(match.group(1)) else match.group(0)
+        ),
+        original,
+    )
+    text = " ".join(text.split())
+    while True:
+        best_pos = -1
+        best_sep = ""
+        for sep in TITLE_SANITIZE_DASHES:
+            pos = text.rfind(sep)
+            if pos > best_pos:
+                best_pos = pos
+                best_sep = sep
+        if best_pos <= 0:
+            break
+        tail = text[best_pos + len(best_sep):].strip()
+        if not _contains_title_sanitize_word(tail):
+            break
+        text = text[:best_pos].rstrip()
+    text = " ".join(text.split())
+    for sep in TITLE_SANITIZE_DASHES:
+        marker = sep.strip()
+        if text.endswith(marker):
+            text = text[: -len(marker)].rstrip()
+    return text or original
 
 
 def format_ranking_label(track) -> str:
     """Wiersz rankingu: 'Artysta - Tytuł' z bezpiecznymi fallbackami."""
-    artist = " ".join(str(track.artists or "").split()) or "Nieznany artysta"
-    title = " ".join(str(track.name or "").split()) or "—"
+    artist = first_artist(track.artists)
+    title = sanitize_title(track.name) or "—"
     return f"{artist} - {title}"
-
-
-def format_elo(rating: float) -> str:
-    return f"{float(rating):.1f}"
 
 
 def ranking_elo_color(
@@ -891,7 +958,7 @@ class SortApp:
             style="Reset.TButton",
             command=self._reset_ratings,
         )
-        self.reset_button.pack(side="left", padx=(8, 0))
+        self.reset_button.pack(side="right", padx=(8, 0))
         # Status gotowosci: zawsze jedna linia (skracany wielokropkiem).
         ready_notice = FixedLinesLabel(
             action_row,
@@ -1637,7 +1704,10 @@ class SortApp:
             "• Wszystkie aktywne utwory dostaną ratingi wg kolejności startowej "
             "playlisty (seed pozycyjny F9) i 0 gier.\n"
             if presorted
-            else "• Wszystkie aktywne utwory dostaną 1500 ELO i 0 gier.\n"
+            else (
+                "• Wszystkie aktywne utwory dostaną "
+                f"{format_elo(self.session.elo_config.initial_rating)} ELO i 0 gier.\n"
+            )
         )
         confirmed = messagebox.askokcancel(
             "Reset ratingów",
@@ -1821,7 +1891,9 @@ class SortApp:
             if changes:
                 notes.append(
                     f"przed publikacją wykryto zmiany playlisty ({changes}) — "
-                    "nowe utwory dostały 1500 ELO, a kolejność przeliczono"
+                    "nowe utwory dostały "
+                    f"{format_elo(self.session.elo_config.initial_rating)} ELO, "
+                    "a kolejność przeliczono"
                 )
             during = describe_sync_changes(result.readback_sync)
             if during:
@@ -1887,8 +1959,8 @@ class SortApp:
             self._load_cover(side, None)
             return
 
-        card["title"].configure(text=self._fit_title(track.name))
-        card["artist"].configure(text=track.artists or "Nieznany artysta")
+        card["title"].configure(text=self._fit_title(sanitize_title(track.name)))
+        card["artist"].configure(text=first_artist(track.artists))
         meta = format_duration(track.duration_ms)
         if track.is_local:
             meta = "PLIK LOKALNY" + (f" • {meta}" if track.duration_ms else "")
@@ -1947,9 +2019,11 @@ class SortApp:
             }
             self.last_vote_var.set(
                 f"Ostatni wybór: wygrywa {result.winner_name}  "
-                f"({result.winner_rating_before:.1f} → {result.winner_rating_after:.1f} ELO)"
+                f"({format_elo(result.winner_rating_before)} → "
+                f"{format_elo(result.winner_rating_after)} ELO)"
                 f"  •  przegrywa {result.loser_name}  "
-                f"({result.loser_rating_before:.1f} → {result.loser_rating_after:.1f} ELO)"
+                f"({format_elo(result.loser_rating_before)} → "
+                f"{format_elo(result.loser_rating_after)} ELO)"
             )
         self._render_pair(result.left, result.right)
         self._render_ranking()

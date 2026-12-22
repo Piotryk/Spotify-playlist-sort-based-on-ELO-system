@@ -5,6 +5,15 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from defaults import (
+    INITIAL_RATING,
+    K_MID,
+    K_OLD,
+    K_YOUNG,
+    MID_UNTIL,
+    MIN_GAMES,
+    YOUNG_UNTIL,
+)
 from elo import EloConfig
 
 # Dawny staly wybor playlisty; od F11 uzytkownik wybiera playliste w aplikacji
@@ -54,13 +63,13 @@ OAUTH_CACHE_PATH = DATA_DIR / "oauth_cache"
 
 # Parametry ELO
 ELO_CONFIG = EloConfig(
-    initial_rating=1500.0,
-    min_games=5,
-    k_young=40.0,
-    k_mid=20.0,
-    k_old=10.0,
-    young_until=10,
-    mid_until=30,
+    initial_rating=INITIAL_RATING,
+    min_games=MIN_GAMES,
+    k_young=K_YOUNG,
+    k_mid=K_MID,
+    k_old=K_OLD,
+    young_until=YOUNG_UNTIL,
+    mid_until=MID_UNTIL,
 )
 
 # UI

@@ -81,7 +81,7 @@ class SortSession:
         """Kopia bazy -> calkowity reset ratingow biezacej playlisty -> reload.
 
         Po resecie aktywne primary dostaja ratingi wg zapisanego trybu
-        startowego playlisty: `default` -> `initial_rating` (domyslnie 1500),
+        startowego playlisty: `default` -> `initial_rating` (domyslna wartosc z `defaults`),
         `presorted` -> ponowny seed z aktualnej kolejnosci playlisty (F9).
         Licznik gier i postep sesji zaczynaja sie od zera.
         """

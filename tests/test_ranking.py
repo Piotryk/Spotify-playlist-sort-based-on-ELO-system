@@ -8,10 +8,12 @@ from ui.app import (
     LOSS,
     TEXT,
     WARN,
+    first_artist,
     fit_title_lines,
     format_elo,
     format_ranking_label,
     ranking_elo_color,
+    sanitize_title,
 )
 
 
@@ -140,10 +142,62 @@ class RankingDisplayHelpersTest(unittest.TestCase):
         track = Rating(**{**make_track().__dict__, "artists": "  Artysta\tX ", "name": "   "})
         self.assertEqual(format_ranking_label(track), "Artysta X - —")
 
-    def test_elo_format_has_one_decimal(self):
-        self.assertEqual(format_elo(1500), "1500.0")
-        self.assertEqual(format_elo(1520.0), "1520.0")
-        self.assertEqual(format_elo(1480.04), "1480.0")
+    def test_label_uses_first_artist_and_sanitized_title_only_for_display(self):
+        track = Rating(
+            **{
+                **make_track().__dict__,
+                "artists": "Artysta A, Artysta B",
+                "name": "Tytuł (Radio Edit) - Live",
+            }
+        )
+        self.assertEqual(format_ranking_label(track), "Artysta A - Tytuł - Live")
+        # Domena nie zmienia danych wejsciowych.
+        self.assertEqual(track.artists, "Artysta A, Artysta B")
+        self.assertEqual(track.name, "Tytuł (Radio Edit) - Live")
+
+    def test_first_artist_helper(self):
+        self.assertEqual(first_artist("Artysta A, Artysta B"), "Artysta A")
+        self.assertEqual(first_artist("  Artysta\tX "), "Artysta X")
+        self.assertEqual(first_artist(""), "Nieznany artysta")
+        self.assertEqual(first_artist(None), "Nieznany artysta")
+
+    def test_sanitize_title_removes_matching_segments(self):
+        cases = {
+            "Piosenka (Radio Edit)": "Piosenka",
+            "Piosenka (feat. Ktoś)": "Piosenka",
+            "Piosenka - Remix": "Piosenka",
+            "Piosenka – 2011 Remaster": "Piosenka",
+            "Piosenka — wersja Version": "Piosenka",
+            "Piosenka - Radio Mix": "Piosenka",
+            "Piosenka (Radio Edit) - Live": "Piosenka - Live",
+            "Piosenka - Remix (Live)": "Piosenka",
+            "Piosenka - (Remastered)": "Piosenka",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(sanitize_title(raw), expected)
+
+    def test_sanitize_title_keeps_unmatched_or_entire_title(self):
+        for raw in (
+            "Piosenka (Live)",
+            "Piosenka - Live",
+            "Piosenka - Wersja koncertowa",
+            "Piosenka (Feathers)",
+            "Piosenka - Credit",
+            "Piosenka - Conversion",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(sanitize_title(raw), raw)
+        self.assertEqual(sanitize_title("(Remix)"), "(Remix)")
+        self.assertEqual(sanitize_title(""), "")
+
+    def test_elo_format_is_integer(self):
+        self.assertEqual(format_elo(1500), "1500")
+        self.assertEqual(format_elo(1520.0), "1520")
+        self.assertEqual(format_elo(1480.04), "1480")
+        self.assertEqual(format_elo(1480.6), "1481")
+        self.assertEqual(format_elo(-0.4), "0")
+        self.assertEqual(format_elo(-12.6), "-13")
 
     def test_elo_colors_default_neutral_and_highlights(self):
         default = make_track(1500.0, games=0)

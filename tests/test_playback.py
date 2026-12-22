@@ -380,6 +380,38 @@ class SpotifyServicePlaybackTest(unittest.TestCase):
         with self.assertRaises(PlaybackError) as ctx:
             make_service(client).pause_playback("dev1")
         self.assertEqual(ctx.exception.code, "restricted")
+        self.assertIn("aplikacja Spotify jest zamknięta", ctx.exception.message)
+        self.assertNotIn("odrzuciło odtwarzanie", ctx.exception.message)
+
+    def test_pause_translates_common_causes_without_generic_playback_text(self):
+        cases = (
+            (
+                spotify_error(403, "Forbidden"),
+                "forbidden",
+            ),
+            (
+                spotify_error(500, "Something broke"),
+                "unknown",
+            ),
+        )
+        for error, expected_code in cases:
+            with self.subTest(code=expected_code):
+                client = FakeClient()
+                client.pause_error = error
+                with self.assertRaises(PlaybackError) as ctx:
+                    make_service(client).pause_playback("dev1")
+                self.assertEqual(ctx.exception.code, expected_code)
+                self.assertIn(
+                    "Spotify nic teraz nie odtwarza", ctx.exception.message
+                )
+                self.assertNotIn("odrzuciło odtwarzanie", ctx.exception.message)
+        client = FakeClient()
+        client.pause_error = spotify_error(404, "Player command failed: No active device found", "NO_ACTIVE_DEVICE")
+        with self.assertRaises(PlaybackError) as ctx:
+            make_service(client).pause_playback("dev1")
+        self.assertEqual(ctx.exception.code, "device")
+        self.assertIn("zatrzymać odtwarzania", ctx.exception.message)
+        self.assertIn("aktywnego urządzenia", ctx.exception.message)
 
     def test_translate_other_statuses(self):
         self.assertEqual(translate_playback_error(spotify_error(429, "Too many requests")).code, "rate_limit")

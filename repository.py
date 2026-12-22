@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from defaults import INITIAL_RATING
 from elo import EloUpdate
 from models import PlaylistData, PlaylistItem, Rating, SyncResult
 from seeding import position_ratings
@@ -176,7 +177,7 @@ class Repository:
         name: str,
         items: Sequence[PlaylistItem],
         snapshot_id: Optional[str] = None,
-        initial_rating: float = 1500.0,
+        initial_rating: float = INITIAL_RATING,
         now: Optional[str] = None,
     ) -> SyncResult:
         """Podmienia aktualny sklad playlisty, zachowujac ratingi znanych utworow.
@@ -641,7 +642,7 @@ class Repository:
         self,
         playlist_id: str,
         presorted: bool,
-        initial_rating: float = 1500.0,
+        initial_rating: float = INITIAL_RATING,
     ) -> int:
         """Ustawia startowe ratingi swiezo wybranej playlisty (F9/F11).
 
@@ -674,7 +675,7 @@ class Repository:
 
     @_synchronized
     def reset_ratings(
-        self, playlist_id: str, initial_rating: float = 1500.0
+        self, playlist_id: str, initial_rating: float = INITIAL_RATING
     ) -> int:
         """Calkowity reset ratingow i historii porownan jednej playlisty.
 

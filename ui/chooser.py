@@ -152,6 +152,8 @@ class PlaylistChooser(tk.Frame):
         on_refresh: Optional[Callable[[], None]] = None,
         image_cache: Optional[Dict[str, ImageTk.PhotoImage]] = None,
         notice: Optional[str] = None,
+        presorted: bool = False,
+        on_presorted_change: Optional[Callable[[bool], None]] = None,
     ):
         super().__init__(parent, bg=BASE_BG)
         configure_chooser_styles(self.winfo_toplevel())
@@ -160,6 +162,7 @@ class PlaylistChooser(tk.Frame):
         self.cover_cache = cover_cache
         self._on_select = on_select
         self._on_refresh = on_refresh
+        self._on_presorted_change = on_presorted_change
         self._images: Dict[str, ImageTk.PhotoImage] = (
             image_cache if image_cache is not None else {}
         )
@@ -173,7 +176,7 @@ class PlaylistChooser(tk.Frame):
         self._poll_job: Optional[str] = None
         self._name_wrap_px = -1
         self._placeholder = self._make_placeholder()
-        self.presorted_var = tk.BooleanVar(master=self, value=False)
+        self.presorted_var = tk.BooleanVar(master=self, value=bool(presorted))
         self._name_font = tkfont.Font(
             root=self.winfo_toplevel(), font=NAME_FONT
         )
@@ -222,6 +225,7 @@ class PlaylistChooser(tk.Frame):
             options,
             text="Wstępnie posortowana",
             variable=self.presorted_var,
+            command=self._on_presorted_toggled,
             font=("Segoe UI", 10, "bold"),
             fg=TEXT,
             bg=BASE_BG,
@@ -369,6 +373,10 @@ class PlaylistChooser(tk.Frame):
         }
         for widget in (frame, cover, name, meta):
             self._bind_wheel(widget)
+
+    def _on_presorted_toggled(self) -> None:
+        if self._on_presorted_change is not None:
+            self._on_presorted_change(bool(self.presorted_var.get()))
 
     def _select(self, playlist_id: str) -> None:
         self._on_select(playlist_id, bool(self.presorted_var.get()))

@@ -247,12 +247,24 @@ def translate_fetch_error(exc: SpotifyException) -> str:
     return f"Nie udało się pobrać danych ze Spotify (HTTP {exc.http_status})."
 
 
-def translate_playback_error(exc: SpotifyException) -> PlaybackError:
-    """Zamienia wyjatek spotipy na PlaybackError z czytelnym komunikatem."""
+def translate_playback_error(
+    exc: SpotifyException, operation: str = "play"
+) -> PlaybackError:
+    """Zamienia wyjatek spotipy na PlaybackError z czytelnym komunikatem.
+
+    `operation="pause"` tlumaczy najczestsze przyczyny bledu pauzy (nic nie jest
+    odtwarzane / aplikacja Spotify zamknieta) bez dodatkowych zapytan do API.
+    """
     reason = str(getattr(exc, "reason", "") or "").upper()
     raw_msg = str(getattr(exc, "msg", "") or "")
     message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
     details = f"{message} {getattr(exc, 'reason', '') or ''}".lower()
+    is_pause = operation == "pause"
+    pause_hint = (
+        "Nie udało się zatrzymać odtwarzania — Spotify nic teraz nie odtwarza "
+        "albo aplikacja Spotify jest zamknięta. Otwórz aplikację Spotify "
+        "i spróbuj ponownie."
+    )
 
     if reason == "PREMIUM_REQUIRED" or "premium" in details:
         return PlaybackError(
@@ -264,6 +276,12 @@ def translate_playback_error(exc: SpotifyException) -> PlaybackError:
         or "no active device" in details
         or "device not found" in details
     ):
+        if is_pause:
+            return PlaybackError(
+                "Nie udało się zatrzymać odtwarzania — Spotify nie ma aktywnego "
+                "urządzenia (aplikacja Spotify może być zamknięta).",
+                "device",
+            )
         return PlaybackError(
             "Nie znaleziono aktywnego urządzenia Spotify. Otwórz aplikację Spotify "
             "na telefonie lub komputerze i spróbuj ponownie.",
@@ -280,16 +298,24 @@ def translate_playback_error(exc: SpotifyException) -> PlaybackError:
             "rate_limit",
         )
     if "restriction" in details or "restricted" in details:
+        if is_pause:
+            return PlaybackError(pause_hint, "restricted")
         return PlaybackError(
             "Spotify odrzuciło odtwarzanie (utwór niedostępny lub ograniczenie "
             "urządzenia/konta).",
             "restricted",
         )
     if exc.http_status == 403:
+        if is_pause:
+            return PlaybackError(pause_hint, "forbidden")
         return PlaybackError(
             "Spotify odmówiło odtwarzania (sprawdź konto Premium i dostępność utworu).",
             "forbidden",
         )
+    if is_pause:
+        if message:
+            return PlaybackError(f"{pause_hint} Szczegóły: {message}", "unknown")
+        return PlaybackError(pause_hint, "unknown")
     if message:
         return PlaybackError(
             f"Spotify odrzuciło operację odtwarzania: {message}",
@@ -490,7 +516,7 @@ class SpotifyService:
         try:
             self._client.pause_playback(device_id=device_id)
         except SpotifyException as exc:
-            raise translate_playback_error(exc) from exc
+            raise translate_playback_error(exc, operation="pause") from exc
 
     # -- publikacja --------------------------------------------------------
 
