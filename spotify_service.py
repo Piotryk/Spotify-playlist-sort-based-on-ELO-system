@@ -1,6 +1,6 @@
 """Klient Spotify: autoryzacja, pobieranie playlisty, playback (publikacja w F5)."""
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import spotipy
 from spotipy.exceptions import SpotifyException
@@ -9,6 +9,28 @@ from spotipy.oauth2 import SpotifyOAuth
 from models import PlaylistData, PlaylistItem, PlaylistSummary
 from playback import Device, PlaybackError
 from publisher import PublishError
+
+
+def _coerce_int(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _playlist_total(meta: Any) -> Optional[int]:
+    """Odczyta liczbe pozycji playlisty z metadanych (tracks.total / items.total)."""
+    if not isinstance(meta, Mapping):
+        return None
+    for container_key in ("tracks", "items"):
+        container = meta.get(container_key)
+        if isinstance(container, Mapping):
+            total = _coerce_int(container.get("total"))
+            if total is not None:
+                return total
+    return None
 
 
 def _join_artists(artists: Any) -> str:
@@ -343,23 +365,53 @@ class SpotifyService:
         )
         self._client = spotipy.Spotify(auth_manager=self._auth)
 
-    def list_user_playlists(self) -> List[PlaylistSummary]:
-        """Pobiera wszystkie playlisty uzytkownika (z paginacja, F11)."""
+    def list_user_playlists(
+        self, on_progress: Optional[Callable[[int, Optional[int]], None]] = None
+    ) -> List[PlaylistSummary]:
+        """Pobiera wszystkie playlisty uzytkownika (z paginacja, F11).
+
+        `on_progress(loaded, total)` jest wolane po kazdej stronie; `total`
+        pochodzi z odpowiedzi Spotify (moze byc `None`, gdy API go nie poda).
+        """
         summaries: List[PlaylistSummary] = []
         page = self._client.current_user_playlists(limit=50, offset=0)
+        total: Optional[int] = None
+        first_page = True
         while page:
+            if first_page:
+                first_page = False
+                total = _coerce_int(page.get("total"))
+                if on_progress is not None:
+                    on_progress(0, total)
             summaries.extend(build_playlist_summaries(page.get("items") or []))
+            if total is None:
+                total = _coerce_int(page.get("total"))
+            if on_progress is not None:
+                on_progress(len(summaries), total)
             next_url = page.get("next")
             if not next_url:
                 break
             page = self._client.next(page)
+        if first_page and on_progress is not None:
+            on_progress(0, 0)
         return summaries
 
-    def fetch_playlist(self, playlist_id: str) -> PlaylistData:
-        """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja)."""
+    def fetch_playlist(
+        self,
+        playlist_id: str,
+        on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    ) -> PlaylistData:
+        """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja).
+
+        `on_progress(loaded, total)` jest wolane po metadanych (0, total) i po
+        kazdej stronie elementow; `total` to liczba pozycji z API.
+        """
         meta = self._client.playlist(playlist_id)
         name = str(meta.get("name") or playlist_id)
         snapshot_id = meta.get("snapshot_id")
+        total = _playlist_total(meta)
+        if on_progress is not None:
+            on_progress(0, total)
 
         raw_items: List[Any] = []
         page = self._client.playlist_items(
@@ -369,7 +421,12 @@ class SpotifyService:
             additional_types=("track", "episode"),
         )
         while page:
+            page_total = _coerce_int(page.get("total"))
+            if total is None and page_total is not None:
+                total = page_total
             raw_items.extend(page.get("items") or [])
+            if on_progress is not None:
+                on_progress(len(raw_items), total)
             next_url = page.get("next")
             if not next_url:
                 break

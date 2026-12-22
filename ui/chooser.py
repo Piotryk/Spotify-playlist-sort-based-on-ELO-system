@@ -54,6 +54,37 @@ def format_playlist_meta(summary: PlaylistSummary) -> str:
     return count_text
 
 
+LIST_LOADING_TITLE = "Ładowanie listy playlist"
+LIST_LOADING_INITIAL_STATUS = "Pobieranie listy playlist ze Spotify…"
+PLAYLIST_LOADING_INITIAL_STATUS = "Pobieranie danych playlisty…"
+
+
+def format_playlist_list_progress(loaded: int, total: Optional[int]) -> str:
+    """Tekst postępu ładowania listy playlist (F12)."""
+    if total is None:
+        return f"Pobrano playlist: {loaded}"
+    return f"Załadowano {loaded} z {total} playlist"
+
+
+def format_playlist_items_progress(loaded: int, total: Optional[int]) -> str:
+    """Tekst postępu ładowania utworów wybranej playlisty (F12)."""
+    if total is None:
+        return f"Załadowano {loaded} utworów"
+    return f"Załadowano {loaded} z {total} utworów"
+
+
+def format_playlist_loading_title(
+    name: Optional[str],
+    measure: Optional[Callable[[str], int]] = None,
+    max_width: int = 780,
+) -> str:
+    """Tytuł ekranu ładowania playlisty z opcjonalnym skróceniem nazwy."""
+    base = f"Ładowanie playlisty {name}" if name else "Ładowanie playlisty"
+    if measure is None:
+        return base
+    return fit_title_lines(base, max_width, measure, max_lines=1, ellipsis="…")
+
+
 def configure_chooser_styles(root) -> None:
     """Style ttk potrzebne w widoku wyboru playlisty i na ekranie ladowania."""
     style = ttk.Style(root)
@@ -545,8 +576,12 @@ class LoadingScreen(tk.Frame):
         super().__init__(parent, bg=BASE_BG)
         configure_chooser_styles(self.winfo_toplevel())
         self._animating = False
+        self._progress_determinate = False
         self._retry_cb: Optional[Callable[[], None]] = None
         self._back_cb: Optional[Callable[[], None]] = None
+        self._title_font = tkfont.Font(
+            root=self.winfo_toplevel(), font=FONT_TITLE
+        )
 
         self.title_var = tk.StringVar(master=self, value=title)
         self.status_var = tk.StringVar(master=self, value=status)
@@ -602,11 +637,22 @@ class LoadingScreen(tk.Frame):
         if status is not None:
             self.set_loading(title, status, on_cancel=on_cancel, cancel_text=cancel_text)
 
+    def fit_title(self, text: str, max_width: int = 780) -> str:
+        return fit_title_lines(
+            text,
+            max_width,
+            self._title_font.measure,
+            max_lines=1,
+            ellipsis="…",
+        )
+
     def _start_anim(self) -> None:
         if not self._animating:
             try:
+                self.progress.configure(mode="indeterminate")
                 self.progress.start(12)
                 self._animating = True
+                self._progress_determinate = False
             except tk.TclError:
                 pass
 
@@ -617,6 +663,33 @@ class LoadingScreen(tk.Frame):
             except tk.TclError:
                 pass
             self._animating = False
+
+    def set_progress(self, loaded: int, total: Optional[int], text: str) -> None:
+        """Ustawia pasek postępu: deterministyczny gdy znamy total, inaczej animowany."""
+        self.status_var.set(text)
+        if total is None:
+            try:
+                if self._progress_determinate:
+                    self.progress.stop()
+                    self.progress.configure(mode="indeterminate")
+                    self._progress_determinate = False
+            except tk.TclError:
+                pass
+            self._start_anim()
+            return
+        self._stop_anim()
+        try:
+            safe_total = max(0, int(total))
+            safe_loaded = max(0, min(int(loaded), safe_total))
+            maximum = float(safe_total) if safe_total > 0 else 1.0
+            value = float(safe_loaded) if safe_total > 0 else 0.0
+            self.progress.stop()
+            self.progress.configure(
+                mode="determinate", maximum=maximum, value=value
+            )
+            self._progress_determinate = True
+        except tk.TclError:
+            pass
 
     def set_loading(
         self,
@@ -632,6 +705,18 @@ class LoadingScreen(tk.Frame):
         self.buttons.pack_forget()
         self.retry_button.pack_forget()
         self.back_button.pack_forget()
+        # Ustaw stałą kolejność: tytuł, status, pasek, ewentualny błąd/przyciski.
+        self.status_label.pack_forget()
+        self.progress.pack_forget()
+        self.status_label.pack(pady=(8, 18))
+        self.progress.pack()
+        try:
+            self.progress.stop()
+            self.progress.configure(mode="indeterminate", value=0.0)
+        except tk.TclError:
+            pass
+        self._animating = False
+        self._progress_determinate = False
         self._start_anim()
         if on_cancel is not None:
             self._back_cb = on_cancel
@@ -645,10 +730,14 @@ class LoadingScreen(tk.Frame):
         on_retry: Optional[Callable[[], None]] = None,
         on_back: Optional[Callable[[], None]] = None,
         back_text: str = "Wróć do wyboru playlist",
+        title: Optional[str] = None,
     ) -> None:
         self._stop_anim()
+        if title is not None:
+            self.title_var.set(self.fit_title(title))
         self.error_var.set(message)
         self.status_var.set("")
+        self.progress.pack_forget()
         self.error_label.pack(pady=(10, 16))
         self.buttons.pack_forget()
         self.retry_button.pack_forget()

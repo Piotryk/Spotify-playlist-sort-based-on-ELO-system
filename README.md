@@ -21,15 +21,16 @@ W PowerShell, w katalogu projektu:
 
 ## Jak działa
 
-1. Po starcie aplikacja pokazuje listę Twoich playlist (pobieraną raz na start). Karty mają okładkę, nazwę, liczbę utworów i właściciela; ostatnio wybrana playlista jest podświetlona. Wybierz playlistę przyciskiem **Wybierz**.
-2. Nad listą znajduje się checkbox **Wstępnie posortowana**. Gdy playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście (`1500 + N // 2 − pozycja`, np. dla 5 utworów: 1502, 1501, 1500, 1499, 1498). Gdy playlista ma już historię, checkbox jest ignorowany i obowiązują zapisane ratingi. Tryb startowy jest zapamiętywany — reset ratingów ponownie stosuje ten sam tryb.
-3. W widoku sortowania wybierz lepszy utwór przyciskiem albo klawiszem `←` / `→`; jeśli to remis, użyj przycisku **Remis** pod „VS” (albo `↓`).
-4. Obserwuj ranking ELO, ostatni wybór i postęp w panelu po lewej. Sesja zapisuje się lokalnie per playlista i wznawia po ponownym uruchomieniu.
-5. Gdy zechcesz, wybierz **Aktualizuj na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie (przycisk odblokuje się po następnym porównaniu).
+1. Po starcie aplikacja pokazuje ekran ładowania listy playlist z licznikiem `Załadowano X z Y playlist`, a potem listę Twoich playlist (pobieraną raz na start). Karty mają okładkę, nazwę, liczbę utworów i właściciela; ostatnio wybrana playlista jest podświetlona. Wybierz playlistę przyciskiem **Wybierz**.
+2. Podczas pobierania wybranej playlisty widać ekran `Ładowanie playlisty {nazwa}` z licznikiem `Załadowano X z Y utworów` (i przyciskiem powrotu do listy). Powrót do wyboru playlist pokazuje ten sam ekran ładowania listy z liczbą playlist z pamięci — bez ponownego pytania Spotify.
+3. Nad listą znajduje się checkbox **Wstępnie posortowana**. Gdy playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście (`1500 + N // 2 − pozycja`, np. dla 5 utworów: 1502, 1501, 1500, 1499, 1498). Gdy playlista ma już historię, checkbox jest ignorowany i obowiązują zapisane ratingi. Tryb startowy jest zapamiętywany — reset ratingów ponownie stosuje ten sam tryb.
+4. W widoku sortowania wybierz lepszy utwór przyciskiem albo klawiszem `←` / `→`; jeśli to remis, użyj przycisku **Remis** pod „VS” (albo `↓`).
+5. Obserwuj ranking ELO, ostatni wybór i postęp w panelu po lewej. Sesja zapisuje się lokalnie per playlista i wznawia po ponownym uruchomieniu.
+6. Gdy zechcesz, wybierz **Aktualizuj na Spotify**. Aplikacja sprawdzi wynik publikacji i pokaże status w oknie (przycisk odblokuje się po następnym porównaniu).
 
 Możesz odtwarzać utwory od początku lub od 1:00, pauzować je i zresetować ratingi. Checkbox **Auto-pauza** obok przycisku pauzy domyślnie zatrzymuje playback po głosie lub remisie; po odznaczeniu odtwarzanie trwa dalej, a wybór jest zapamiętywany lokalnie.
 
-Przycisk **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify. Checkbox **Otwieraj na tej playliście** sprawia, że następny start pomija ekran wyboru i od razu otwiera sortowanie tej playlisty (listę playlist aplikacja i tak pobiera w tle, więc powrót do wyboru działa od razu).
+Przycisk **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify (pokazując ten sam ekran ładowania listy z liczbą playlist). Checkbox **Otwieraj na tej playliście** sprawia, że następny start pomija ekran wyboru i od razu otwiera sortowanie tej playlisty (listę playlist aplikacja i tak pobiera w tle, więc powrót do wyboru ma listę dostępną od razu).
 
 Skróty: `←` / `→` — wybór utworu; `↓` — remis; `Spacja` — pauza; `Shift` + `←` / `→` — odtwarzanie od początku; `Ctrl` + `←` / `→` — odtwarzanie od 1:00.
 

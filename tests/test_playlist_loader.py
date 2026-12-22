@@ -26,8 +26,11 @@ class FakeService:
         self.items_by_playlist = items_by_playlist
         self.calls = []
 
-    def fetch_playlist(self, playlist_id):
+    def fetch_playlist(self, playlist_id, on_progress=None):
         self.calls.append(playlist_id)
+        if on_progress is not None:
+            on_progress(0, len(self.items_by_playlist[playlist_id]))
+            on_progress(len(self.items_by_playlist[playlist_id]), len(self.items_by_playlist[playlist_id]))
         items = tuple(self.items_by_playlist[playlist_id])
         return PlaylistData(
             playlist_id=playlist_id,
@@ -64,6 +67,17 @@ class PlaylistLoaderTest(unittest.TestCase):
         )
         self.assertEqual(self.repo.get_playlist_rating_mode("PL"), "presorted")
         self.assertEqual(self.repo.get_playlist("PL")["name"], "Lista PL")
+
+    def test_progress_callback_is_forwarded_to_service(self):
+        events = []
+        load_playlist(
+            self.repo,
+            self.service,
+            "PL",
+            True,
+            on_progress=lambda loaded, total: events.append((loaded, total)),
+        )
+        self.assertEqual(events, [(0, 4), (4, 4)])
 
     def test_fresh_playlist_without_seed_stays_flat(self):
         _, seeded = load_playlist(self.repo, self.service, "PL", False)

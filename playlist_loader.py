@@ -4,7 +4,7 @@ Czysty przeplyw (bez Tk): pobranie danych z API, synchronizacja lokalnej bazy
 i - tylko gdy playlista nie ma zadnego porownania - nadanie ratingow startowych.
 """
 
-from typing import Tuple
+from typing import Callable, Optional, Tuple
 
 from models import PlaylistData
 from repository import Repository
@@ -17,6 +17,7 @@ def load_playlist(
     playlist_id: str,
     presorted: bool,
     initial_rating: float = 1500.0,
+    on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
 ) -> Tuple[PlaylistData, bool]:
     """Pobiera playliste, synchronizuje ja i stosuje seed tylko przy 0 porownan.
 
@@ -24,7 +25,7 @@ def load_playlist(
     jakiekolwiek porownanie, zaznaczony checkbox jest ignorowany: ratingi z
     bazy zostaja nietkniete, a tryb startowy sie nie zmienia.
     """
-    data = service.fetch_playlist(playlist_id)
+    data = service.fetch_playlist(playlist_id, on_progress=on_progress)
     repo.sync_playlist(
         playlist_id=playlist_id,
         name=data.name,

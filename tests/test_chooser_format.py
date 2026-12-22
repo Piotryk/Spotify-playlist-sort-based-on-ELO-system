@@ -1,7 +1,13 @@
 import unittest
 
 from models import PlaylistSummary
-from ui.chooser import format_playlist_meta, format_track_count
+from ui.chooser import (
+    format_playlist_items_progress,
+    format_playlist_list_progress,
+    format_playlist_loading_title,
+    format_playlist_meta,
+    format_track_count,
+)
 
 
 class ChooserFormatTest(unittest.TestCase):
@@ -28,6 +34,35 @@ class ChooserFormatTest(unittest.TestCase):
         without_owner = PlaylistSummary("PL", "Nazwa", 3, "", None)
         self.assertEqual(format_playlist_meta(with_owner), "3 utwory • Ala")
         self.assertEqual(format_playlist_meta(without_owner), "3 utwory")
+
+    def test_loading_progress_texts(self):
+        self.assertEqual(
+            format_playlist_list_progress(50, 150),
+            "Załadowano 50 z 150 playlist",
+        )
+        self.assertEqual(
+            format_playlist_list_progress(50, None), "Pobrano playlist: 50"
+        )
+        self.assertEqual(
+            format_playlist_items_progress(37, 120),
+            "Załadowano 37 z 120 utworów",
+        )
+        self.assertEqual(
+            format_playlist_items_progress(37, None),
+            "Załadowano 37 utworów",
+        )
+        self.assertEqual(
+            format_playlist_loading_title("Moja lista"),
+            "Ładowanie playlisty Moja lista",
+        )
+        title = format_playlist_loading_title(
+            "Bardzo długa nazwa playlisty która się nie zmieści",
+            measure=lambda s: len(s) * 10,
+            max_width=200,
+        )
+        self.assertTrue(title.startswith("Ładowanie"))
+        self.assertTrue(title.endswith("…"))
+        self.assertNotIn("\n", title)
 
 
 if __name__ == "__main__":
