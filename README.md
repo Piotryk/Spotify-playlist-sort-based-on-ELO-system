@@ -38,7 +38,7 @@ Nad listą znajduje się checkbox **Wstępnie posortowana**:
 
 - Jeśli playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście (`max(0, 1500 + N // 2 − pozycja)`, np. dla 5 utworów: 1502, 1501, 1500, 1499, 1498; rating startowy nie spada poniżej 0).
 - Gdy playlista ma już historię, checkbox jest ignorowany i obowiązują zapisane ratingi.
-- Tryb startowy jest zapamiętywany per playlista — reset ratingów ponownie stosuje ten sam tryb.
+- Tryb startowy jest zapamiętywany per playlista — reset ratingów ponownie stosuje ten sam tryb i odświeża pozycje startowe do aktualnej kolejności playlisty.
 - Zaznaczenie jest pamiętane w sesji po powrocie do wyboru playlist; przy starcie z włączonym „Otwieraj na tej playliście” checkbox odzwierciedla tryb, w jakim otwarto playlistę.
 
 ### 2. Porównuj utwory
@@ -48,6 +48,8 @@ W widoku sortowania widzisz dwie karty utworów. Wybierz lepszy utwór przyciski
 - Po każdym wyborze ELO jest przeliczane i zapisywane, a na ekranie pojawia się kolejna para.
 - Pasek postępu pokazuje, ile utworów ma już minimalną liczbę gier (domyślnie 5). Po osiągnięciu progu pojawia się status **Gotowe do sortowania** — nadal możesz porównywać dalej, aby doprecyzować wyniki.
 - Po lewej stronie znajduje się panel **Ranking ELO** z aktualną kolejnością (posortowaną tak samo, jak zapisze ją publikacja). Kolory oznaczają: zielony — zwycięzca ostatniego porównania, czerwony — przegrany, żółty — utwór bez gier z ratingiem startowym, neutralny — pozostałe. Panel jest tylko informacyjny.
+- Dla playlisty otwartej w trybie **Wstępnie posortowana** wiersz rankingu ma dodatkowo kolumnę pozycji (wyrównaną do prawej, mieszczącą też liczby 4-cyfrowe) oraz strzałkę zmiany względem pozycji startowej: zielona `↑` — utwór awansował, czerwona `↓` — spadł, neutralny `-` — bez zmiany. Pozycja startowa jest ustalana przy rozpoczęciu pracy w tym trybie i nie zmienia się po publikacji ani sortowaniu (nowe utwory są dopisywane na końcu kolejności startowej, usunięte pomijane). W trybie domyślnym tych kolumn nie ma, a układ rankingu pozostaje bez zmian.
+- Obok liczby aktywnych utworów (w statystykach pod kartami i w nagłówku) pokazywany jest licznik **plików lokalnych**. Liczone są unikalne aktywne utwory logiczne (duplikaty tego samego utworu są zwijane): zarówno klasyczne pliki lokalne, jak i współczesne pozycje Spotify „Local Files” (odcinki prywatnego show). Zwykłe odcinki podcastów nie są wliczane. Licznik aktualizuje się po zmianie playlisty, publikacji i resecie.
 - ELO w interfejsie jest pokazywane jako liczba całkowita (obliczenia i zapis pozostają liczbami zmiennoprzecinkowymi). Na kartach i w rankingu widać pierwszego wykonawcę, a tytuł jest skracany tylko na potrzeby prezentacji (usuwane są nawiasy oraz końcowe fragmenty po myślniku zawierające słowa typu `edit`, `remix`, `remaster`, `feat.`, `version`, `mix`); pełne dane pozostają w bazie.
 - Sesja zapisuje się lokalnie dla każdej playlisty i wznawia po ponownym uruchomieniu. Nowe utwory na playliście dostają rating startowy i wchodzą do porównań, a usunięte są dezaktywowane z zachowaniem historii.
 
@@ -59,7 +61,7 @@ Na każdej karcie są przyciski **▶ Od 0:00** i **▶ Od 1:00**. W nagłówku 
 - **Auto-pauza** (domyślnie włączona) zatrzymuje muzykę po głosie lub remisie. Po odznaczeniu odtwarzanie trwa dalej. Ustawienie jest zapamiętywane.
 - Reset ratingów również zatrzymuje muzykę tylko wtedy, gdy **Auto-pauza** jest włączona.
 - Utwory krótsze niż 75 sekund nie mają aktywnego przycisku „Od 1:00”.
-- Klasyczne pliki lokalne (`is_local`) nie mogą być odtwarzane przez Spotify — przyciski playbacku są dla nich nieaktywne. Współczesne pozycje „Local Files” Spotify działają jak zwykłe utwory.
+- Klasyczne pliki lokalne (`is_local`) nie mogą być odtwarzane przez Spotify — przyciski playbacku są dla nich nieaktywne. Współczesne pozycje „Local Files” Spotify działają jak zwykłe utwory. Oba formaty są wliczane do licznika „pliki lokalne” w statystykach i nagłówku.
 - Błędy odtwarzania (brak Premium, brak aktywnego urządzenia, zamknięta aplikacja Spotify itp.) pojawiają się jako czytelny komunikat w nagłówku i nie blokują porównywania.
 
 ### 4. Zaktualizuj playlistę na Spotify
@@ -69,6 +71,7 @@ Przycisk **Aktualizuj na Spotify** znajduje się po lewej stronie wiersza akcji 
 - Wysyła na Spotify kolejność z panelu rankingu: najwyższe ELO, przy remisie więcej wygranych, potem pierwotna pozycja. Duplikaty tego samego utworu trafiają na koniec playlisty.
 - Przed zapisem aplikacja odświeża playlistę i uwzględnia ewentualne zmiany (nowe utwory dostają rating startowy, usunięte są pomijane).
 - Po zmianie kolejności aplikacja sprawdza, czy playlista na Spotify rzeczywiście ma właściwą kolejność. Wynik (sukces lub błąd) pokazuje się w obszarze komunikatów pod przyciskami — bez wyskakujących okien.
+- W trybie „Wstępnie posortowana” publikacja zmienia kolejność na Spotify, ale nie zmienia zapisanych pozycji startowych używanych do strzałek w rankingu.
 - Po udanej publikacji przycisk blokuje się do następnego porównania (po błędzie możesz od razu ponowić). Na czas publikacji głosowanie, playback i zamykanie okna są zablokowane.
 
 ### 5. Reset ratingów
@@ -77,7 +80,7 @@ Przycisk **Reset ratingów…** znajduje się po prawej stronie wiersza akcji, z
 
 - Po kliknięciu pojawia się potwierdzenie z domyślnym **Anuluj**.
 - Przed resetem automatycznie powstaje kopia bazy w `data/backups/`.
-- Reset przywraca aktywnym utworom stan startowy (rating domyślny albo ponowny seed pozycyjny, jeśli playlista była w trybie „Wstępnie posortowana”), czyści historię porównań i ustawia postęp na 0%. Nie zmienia playlisty na Spotify ani innych playlist w bazie.
+- Reset przywraca aktywnym utworom stan startowy (rating domyślny albo ponowny seed pozycyjny, jeśli playlista była w trybie „Wstępnie posortowana”), czyści historię porównań i ustawia postęp na 0%. W trybie „Wstępnie posortowana” pozycje startowe strzałek są odświeżane do aktualnej kolejności (po resecie wszystkie strzałki są neutralne). Nie zmienia playlisty na Spotify ani innych playlist w bazie.
 - Wynik resetu pojawia się w obszarze komunikatów i znika po następnym porównaniu.
 
 ### 6. Automatyczne otwieranie playlisty i inne ustawienia

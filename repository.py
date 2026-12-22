@@ -1,6 +1,7 @@
 """Warstwa dostepu do SQLite: schemat, synchronizacja playlisty, glosy, ustawienia."""
 
 import functools
+import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from seeding import position_ratings
 
 _PAIR_SEP = "\t"
 _SQL_CHUNK = 400
+_START_ORDER_PREFIX = "presorted_start_order:"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS playlists (
@@ -289,6 +291,27 @@ class Repository:
                 """,
                 (playlist_id, name, snapshot_id, now),
             )
+
+            # F15: kolejnosc startowa trybu presorted jest migawka z chwili
+            # rozpoczecia; kolejne synci (np. po publikacji) tylko dopisuja
+            # nowe utwory i nie przesuwaja juz zapisanej kolejnosci.
+            mode_row = self.conn.execute(
+                "SELECT rating_mode FROM playlists WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()
+            if mode_row is not None and mode_row["rating_mode"] == "presorted":
+                current_keys = list(primary)
+                stored_order = self._read_start_order(playlist_id)
+                if stored_order is None:
+                    merged_order = current_keys
+                else:
+                    seen = set(stored_order)
+                    merged_order = list(stored_order)
+                    for key in current_keys:
+                        if key not in seen:
+                            merged_order.append(key)
+                            seen.add(key)
+                self._write_start_order(playlist_id, merged_order)
 
         return SyncResult(
             new_keys=tuple(new_keys),
@@ -585,6 +608,48 @@ class Repository:
             return "presorted"
         return "default"
 
+    @staticmethod
+    def _start_order_setting_key(playlist_id: str) -> str:
+        return f"{_START_ORDER_PREFIX}{playlist_id}"
+
+    def _read_start_order(self, playlist_id: str) -> Optional[List[str]]:
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key = ?",
+            (self._start_order_setting_key(playlist_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            raw = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(raw, list):
+            return None
+        result: List[str] = []
+        seen = set()
+        for value in raw:
+            key = str(value)
+            if key and key not in seen:
+                result.append(key)
+                seen.add(key)
+        return result
+
+    def _write_start_order(self, playlist_id: str, keys: Sequence[str]) -> None:
+        value = json.dumps(list(keys), ensure_ascii=False, separators=(",", ":"))
+        self.conn.execute(
+            """
+            INSERT INTO settings (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (self._start_order_setting_key(playlist_id), value),
+        )
+
+    def _delete_start_order(self, playlist_id: str) -> None:
+        self.conn.execute(
+            "DELETE FROM settings WHERE key = ?",
+            (self._start_order_setting_key(playlist_id),),
+        )
+
     def _rebuild_ratings(
         self,
         playlist_id: str,
@@ -638,6 +703,41 @@ class Repository:
         return self._recording_mode(playlist_id)
 
     @_synchronized
+    def get_ranking_start_positions(self, playlist_id: str) -> Dict[str, int]:
+        """1-based pozycje startowe aktywnych primary (F15).
+
+        Kolejnosc startowa jest zapisywana przy wejsciu w tryb presorted i przy
+        resecie w tym trybie; pozniej jest tylko uzupelniana o nowe utwory.
+        Zwracane pozycje sa numerowane wsrod aktualnie aktywnych primary, wiec
+        usuniecie utworu nie przesuwa sztucznie pozostalych.
+        """
+        active_order = [
+            row["track_key"] for row in self._primary_rows_for_reset(playlist_id)
+        ]
+        if not active_order:
+            return {}
+        stored_order = self._read_start_order(playlist_id)
+        if stored_order is None:
+            stored_order = active_order
+            # Starsza baza bez migawki: pierwszy odczyt utrwala biezaca
+            # kolejnosc, zeby publikacja nie zmienila cicho pozycji startowych.
+            if self._recording_mode(playlist_id) == "presorted":
+                with self.conn:
+                    self._write_start_order(playlist_id, active_order)
+        active_set = set(active_order)
+        ordered_active: List[str] = []
+        seen = set()
+        for key in stored_order:
+            if key in active_set and key not in seen:
+                ordered_active.append(key)
+                seen.add(key)
+        for key in active_order:
+            if key not in seen:
+                ordered_active.append(key)
+                seen.add(key)
+        return {key: position for position, key in enumerate(ordered_active, start=1)}
+
+    @_synchronized
     def initialize_playlist_ratings(
         self,
         playlist_id: str,
@@ -671,6 +771,11 @@ class Repository:
             self._rebuild_ratings(
                 playlist_id, rows, mode, float(initial_rating), now
             )
+            keys = [row["track_key"] for row in rows]
+            if mode == "presorted":
+                self._write_start_order(playlist_id, keys)
+            else:
+                self._delete_start_order(playlist_id)
         return len(rows)
 
     @_synchronized
@@ -683,7 +788,8 @@ class Repository:
         po czym odtwarza ratingi wylacznie dla aktualnie zapisanych primary
         (`playlist_items`) wg zapisanego trybu startowego: `presorted` -> seed
         z aktualnej kolejnosci (F9), `default` -> `initial_rating`.
-        Nie rusza innych playlist, `settings`, `playlist_items` ani trybu.
+        Nie rusza innych playlist, `playlist_items`, trybu ani innych ustawien
+        (w trybie presorted odswieza tylko migawke kolejnosci startowej F15).
         Zwraca liczbe aktywnych utworow (primary) po resecie.
         """
         now = utc_now_iso()
@@ -693,6 +799,10 @@ class Repository:
             self._rebuild_ratings(
                 playlist_id, rows, mode, float(initial_rating), now
             )
+            if mode == "presorted":
+                self._write_start_order(
+                    playlist_id, [row["track_key"] for row in rows]
+                )
         return len(rows)
 
     # -- settings ----------------------------------------------------------

@@ -6,13 +6,19 @@ from repository import Repository
 from ui.sort_view import (
     ACCENT,
     LOSS,
+    MUTED,
+    POSITION_ARROW_DOWN,
+    POSITION_ARROW_SAME,
+    POSITION_ARROW_UP,
     TEXT,
     WARN,
     first_artist,
     fit_title_lines,
     format_elo,
     format_ranking_label,
+    format_ranking_position,
     ranking_elo_color,
+    ranking_position_arrow,
     sanitize_title,
 )
 
@@ -229,6 +235,150 @@ class RankingDisplayHelpersTest(unittest.TestCase):
         self.assertLessEqual(measure(fitted), 100)
         self.assertTrue(fitted.endswith("…"))
         self.assertTrue(fitted.startswith("Bardzo"))
+
+    def test_ranking_position_is_right_aligned_for_four_digits(self):
+        self.assertEqual(format_ranking_position(9), "   9")
+        self.assertEqual(format_ranking_position(10), "  10")
+        self.assertEqual(format_ranking_position(999), " 999")
+        self.assertEqual(format_ranking_position(1234), "1234")
+        # Szersze niz 4 cyfry nie sa ucinane.
+        self.assertEqual(format_ranking_position(12345), "12345")
+
+    def test_ranking_position_arrow_direction_and_colors(self):
+        self.assertEqual(ranking_position_arrow(1, 3), (POSITION_ARROW_UP, ACCENT))
+        self.assertEqual(
+            ranking_position_arrow(5, 2), (POSITION_ARROW_DOWN, LOSS)
+        )
+        self.assertEqual(
+            ranking_position_arrow(2, 2), (POSITION_ARROW_SAME, MUTED)
+        )
+        self.assertEqual(
+            ranking_position_arrow(2, None), (POSITION_ARROW_SAME, MUTED)
+        )
+
+
+class RankingStartPositionsTest(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repository(":memory:")
+        self.addCleanup(self.repo.close)
+        self.playlist = "PL"
+        self.items = []
+
+    def sync(self, keys):
+        self.items = [make_item(i, key) for i, key in enumerate(keys)]
+        return self.repo.sync_playlist(self.playlist, "Testy", self.items)
+
+    def vote(self, left_key, right_key, winner_key):
+        left = self.repo.get_track_rating(self.playlist, left_key)
+        right = self.repo.get_track_rating(self.playlist, right_key)
+        update = update_ratings(
+            left.rating,
+            left.games,
+            right.rating,
+            right.games,
+            winner_is_a=(winner_key == left_key),
+            config=EloConfig(),
+        )
+        self.repo.record_vote(
+            self.playlist,
+            left_key,
+            right_key,
+            winner_key,
+            left.rating,
+            right.rating,
+            update,
+        )
+
+    def test_presorted_start_positions_are_captured_and_stable_after_votes(self):
+        self.repo.sync_playlist(
+            self.playlist,
+            "Testy",
+            [
+                make_item(0, "A"),
+                make_item(1, "B"),
+                make_item(2, "A", occurrence=2, is_duplicate=True),
+                make_item(3, "C"),
+                make_item(4, "D"),
+            ],
+        )
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3, "D": 4},
+        )
+        self.assertEqual(
+            [t.track_key for t in self.repo.get_ranked_tracks(self.playlist)],
+            ["A", "B", "C", "D"],
+        )
+
+        self.vote("A", "B", "B")
+        self.assertEqual(
+            [t.track_key for t in self.repo.get_ranked_tracks(self.playlist)],
+            ["B", "C", "D", "A"],
+        )
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3, "D": 4},
+        )
+
+    def test_sync_after_publish_does_not_move_baseline_and_appends_new_tracks(self):
+        self.sync(["A", "B", "C", "D"])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+
+        # Publikacja zamienia kolejnosc na Spotify i sync ja zapisuje.
+        self.sync(["D", "C", "B", "A"])
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3, "D": 4},
+        )
+
+        # Nowy utwor trafia na koniec kolejnosci startowej.
+        self.sync(["D", "E", "C", "B", "A"])
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3, "D": 4, "E": 5},
+        )
+
+        # Usuniecie B nie przesuwa sztucznie pozostalych.
+        session_keys = ["E", "D", "C", "A"]
+        self.sync(session_keys)
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "C": 2, "D": 3, "E": 4},
+        )
+
+    def test_reset_in_presorted_mode_refreshes_start_positions(self):
+        self.sync(["A", "B", "C", "D"])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.sync(["D", "C", "B", "A"])
+        self.vote("D", "C", "C")
+
+        self.repo.reset_ratings(self.playlist)
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"D": 1, "C": 2, "B": 3, "A": 4},
+        )
+
+    def test_existing_presorted_playlist_without_snapshot_uses_and_persists_order(self):
+        self.sync(["A", "B", "C"])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.repo.conn.execute(
+            "DELETE FROM settings WHERE key = ?",
+            ("presorted_start_order:" + self.playlist,),
+        )
+        self.repo.conn.commit()
+
+        # Brak zapisanej migawki (starsza baza) -> biezaca kolejnosc playlisty;
+        # pierwszy odczyt utrwala ja, wiec publikacja jej nie zmienia.
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3},
+        )
+        self.sync(["C", "A", "B"])
+        self.assertEqual(
+            self.repo.get_ranking_start_positions(self.playlist),
+            {"A": 1, "B": 2, "C": 3},
+        )
 
 
 if __name__ == "__main__":

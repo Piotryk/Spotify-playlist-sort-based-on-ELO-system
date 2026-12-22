@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from elo import EloConfig, update_ratings
+from local_files import is_local_file_track
 from matcher import PairCandidate, choose_pair
 from models import Rating
 from repository import Repository, normalize_pair
@@ -20,6 +21,7 @@ class Progress:
     ready_count: int
     percent: float
     ready: bool
+    local_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -102,12 +104,17 @@ class SortSession:
         min_games = self.elo_config.min_games
         tracks = self._tracks
         if not tracks:
-            return Progress(0, self._votes, min_games, 0, 0, 0.0, False)
+            return Progress(0, self._votes, min_games, 0, 0, 0.0, False, 0)
         capped_sum = sum(min(t.games, min_games) for t in tracks)
         percent = 100.0 * capped_sum / (len(tracks) * min_games) if min_games > 0 else 100.0
         ready_count = sum(1 for t in tracks if t.games >= min_games)
         floor = min(t.games for t in tracks)
         ready = ready_count == len(tracks)
+        local_count = sum(
+            1
+            for t in tracks
+            if is_local_file_track(t.is_local, t.uri, t.artists)
+        )
         return Progress(
             active_count=len(tracks),
             votes=self._votes,
@@ -116,6 +123,7 @@ class SortSession:
             ready_count=ready_count,
             percent=percent,
             ready=ready,
+            local_count=local_count,
         )
 
     def _pair_counts(self, pairs):

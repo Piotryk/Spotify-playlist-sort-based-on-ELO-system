@@ -8,7 +8,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
@@ -41,6 +41,7 @@ FONT_SMALL = ("Segoe UI", 10)
 FONT_VS = ("Segoe UI", 18, "bold")
 FONT_RANKING = ("Segoe UI", 10)
 FONT_RANKING_ELO = ("Segoe UI", 10, "bold")
+FONT_RANKING_ARROW = ("Segoe UI", 9, "bold")
 
 TITLE_WRAP_PX = 320
 TITLE_MAX_LINES = 2
@@ -64,6 +65,35 @@ RANKING_TEXT_MAX_WIDTH = (
     - RANKING_ELO_GAP
     - RANKING_PADDING_X
 )
+# F15: dodatkowe kolumny (pozycja + strzałka) w trybie "Wstępnie posortowana".
+RANKING_POSITION_COLUMN_WIDTH = 34
+RANKING_POSITION_GAP = 6
+RANKING_ARROW_WIDTH = 12
+RANKING_ARROW_GAP = 6
+RANKING_POSITION_RIGHT_X = RANKING_PADDING_X + RANKING_POSITION_COLUMN_WIDTH
+RANKING_ARROW_CENTER_X = (
+    RANKING_POSITION_RIGHT_X + RANKING_POSITION_GAP + RANKING_ARROW_WIDTH // 2
+)
+RANKING_PRESORTED_COVER_X = (
+    RANKING_PADDING_X
+    + RANKING_POSITION_COLUMN_WIDTH
+    + RANKING_POSITION_GAP
+    + RANKING_ARROW_WIDTH
+    + RANKING_ARROW_GAP
+)
+RANKING_PRESORTED_TEXT_X = (
+    RANKING_PRESORTED_COVER_X + RANKING_COVER_SIZE + RANKING_COVER_GAP
+)
+RANKING_PRESORTED_TEXT_MAX_WIDTH = (
+    RANKING_CANVAS_WIDTH
+    - RANKING_PRESORTED_TEXT_X
+    - RANKING_ELO_WIDTH
+    - RANKING_ELO_GAP
+    - RANKING_PADDING_X
+)
+POSITION_ARROW_UP = "↑"
+POSITION_ARROW_DOWN = "↓"
+POSITION_ARROW_SAME = "-"
 RANKING_ROW_BG = "#242424"
 RANKING_EMPTY_TEXT = "Brak utworów na playliście."
 # Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
@@ -183,6 +213,27 @@ def format_ranking_label(track) -> str:
     artist = first_artist(track.artists)
     title = sanitize_title(track.name) or "—"
     return f"{artist} - {title}"
+
+
+def format_ranking_position(position: int) -> str:
+    """Aktualna pozycja 1-based do prawej kolumny o stalej szerokosci 4 znakow."""
+    return f"{int(position):>4d}"
+
+
+def ranking_position_arrow(
+    current_position: int,
+    starting_position: Optional[int],
+) -> Tuple[str, str]:
+    """Zwraca `(znak, kolor)` wskaznika F15: wyzej nizej / bez zmian."""
+    if starting_position is None:
+        return POSITION_ARROW_SAME, MUTED
+    current = int(current_position)
+    starting = int(starting_position)
+    if current < starting:
+        return POSITION_ARROW_UP, ACCENT
+    if current > starting:
+        return POSITION_ARROW_DOWN, LOSS
+    return POSITION_ARROW_SAME, MUTED
 
 
 def ranking_elo_color(
@@ -431,6 +482,7 @@ class SortView:
         self._header_title_font = tkfont.Font(root=self.root, font=FONT_TITLE)
         self._ranking_font = tkfont.Font(root=self.root, font=FONT_RANKING)
         self._ranking_elo_font = tkfont.Font(root=self.root, font=FONT_RANKING_ELO)
+        self._ranking_arrow_font = tkfont.Font(root=self.root, font=FONT_RANKING_ARROW)
         self._small_font = tkfont.Font(root=self.root, font=FONT_SMALL)
         self._status_font = tkfont.Font(root=self.root, font=FONT_STATUS)
         self._small_linespace = int(self._small_font.metrics("linespace"))
@@ -1222,8 +1274,23 @@ class SortView:
         if self.session.right is not None:
             current_keys.add(self.session.right.track_key)
         initial_rating = self.session.elo_config.initial_rating
+        presorted = (
+            self.session.repo.get_playlist_rating_mode(self.session.playlist_id)
+            == "presorted"
+        )
+        start_positions = (
+            self.session.repo.get_ranking_start_positions(self.session.playlist_id)
+            if presorted
+            else {}
+        )
+        cover_x = RANKING_PRESORTED_COVER_X if presorted else RANKING_PADDING_X
+        text_x = RANKING_PRESORTED_TEXT_X if presorted else RANKING_TEXT_X
+        text_max_width = (
+            RANKING_PRESORTED_TEXT_MAX_WIDTH if presorted else RANKING_TEXT_MAX_WIDTH
+        )
 
         for index, track in enumerate(rows):
+            position = index + 1
             y = index * RANKING_ROW_HEIGHT
             center_y = y + RANKING_ROW_HEIGHT // 2
             if track.track_key in current_keys:
@@ -1237,10 +1304,33 @@ class SortView:
                     tags=("ranking_current", f"key:{track.track_key}"),
                 )
 
+            if presorted:
+                canvas.create_text(
+                    RANKING_POSITION_RIGHT_X,
+                    center_y,
+                    anchor="e",
+                    text=format_ranking_position(position),
+                    font=self._ranking_font,
+                    fill=TEXT,
+                    tags=("ranking_position", f"key:{track.track_key}"),
+                )
+                arrow, arrow_color = ranking_position_arrow(
+                    position, start_positions.get(track.track_key)
+                )
+                canvas.create_text(
+                    RANKING_ARROW_CENTER_X,
+                    center_y,
+                    anchor="center",
+                    text=arrow,
+                    font=self._ranking_arrow_font,
+                    fill=arrow_color,
+                    tags=("ranking_arrow", f"key:{track.track_key}"),
+                )
+
             label = format_ranking_label(track)
             fitted_label = fit_title_lines(
                 label,
-                RANKING_TEXT_MAX_WIDTH,
+                text_max_width,
                 self._ranking_font.measure,
                 max_lines=1,
                 ellipsis="…",
@@ -1254,7 +1344,7 @@ class SortView:
             else:
                 photo = self._mini_placeholder_photo()
             image_id = canvas.create_image(
-                RANKING_PADDING_X,
+                cover_x,
                 center_y,
                 anchor="w",
                 image=photo,
@@ -1264,7 +1354,7 @@ class SortView:
                 self._ranking_photo_items.setdefault(url, []).append(image_id)
 
             canvas.create_text(
-                RANKING_TEXT_X,
+                text_x,
                 center_y,
                 anchor="w",
                 text=fitted_label,
@@ -2061,6 +2151,7 @@ class SortView:
 
         self.stats_text_var.set(
             f"Porównania: {progress.votes} • aktywne utwory: {progress.active_count}"
+            f" • pliki lokalne: {progress.local_count}"
         )
         has_pair = self.session.left is not None and self.session.right is not None
         self.draw_button.configure(
@@ -2069,6 +2160,7 @@ class SortView:
         self.header_stats_var.set(
             f"ID playlisty: {self.session.playlist_id} • "
             f"{progress.active_count} aktywnych utworów • "
+            f"pliki lokalne: {progress.local_count} • "
             f"{progress.votes} porównań"
         )
         self._update_publish_button()
