@@ -32,6 +32,10 @@ class AutoPauseTests(unittest.TestCase):
         app._render_ranking = Mock()
         app._update_controls = Mock()
         app.last_vote_var = _FakeVar("")
+        app.cards = {
+            "left": {"remove_var": _FakeVar(True)},
+            "right": {"remove_var": _FakeVar(False)},
+        }
 
         left = SimpleNamespace(name="Left", track_key="left")
         right = SimpleNamespace(name="Right", track_key="right")
@@ -84,6 +88,68 @@ class AutoPauseTests(unittest.TestCase):
         SortView._vote(app, "draw")
 
         self.assertEqual(app._ranking_highlights, {"left": WARN, "right": WARN})
+
+    def test_vote_commits_checkbox_states_for_current_pair(self):
+        app = self.make_app(auto_pause_enabled=False)
+
+        SortView._vote(app, "draw")
+
+        app.session.record_vote.assert_called_once_with(
+            "draw", removal_marks={"left": True, "right": False}
+        )
+
+    def test_publish_warns_when_marked_local_items_cannot_be_removed(self):
+        app = object.__new__(SortView)
+        app.root = object()
+        app._publish_waiting_for_vote = False
+        app._set_controls_locked = Mock()
+        app._render_pair = Mock()
+        app._render_ranking = Mock()
+        app._update_controls = Mock()
+        app._set_publish_status = Mock()
+        app.session = SimpleNamespace(
+            left=None,
+            right=None,
+            reload=Mock(),
+            elo_config=SimpleNamespace(initial_rating=1500.0),
+        )
+        sync = SimpleNamespace(new_keys=(), removed_keys=(), reactivated_keys=())
+        result = SimpleNamespace(
+            verified=True,
+            total_items=2,
+            operations=0,
+            removed_count=0,
+            unremovable_count=1,
+            sync=sync,
+            readback_sync=sync,
+        )
+
+        with patch("ui.sort_view.messagebox.showwarning") as showwarning:
+            SortView._finish_publish(app, result, error_message=None)
+
+        showwarning.assert_called_once()
+        self.assertIn("nadal są oznaczone", showwarning.call_args.args[1])
+
+    def test_publish_error_still_warns_about_marked_local_items(self):
+        app = object.__new__(SortView)
+        app.root = object()
+        app._publish_local_marked_count = 1
+        app._set_controls_locked = Mock()
+        app._render_pair = Mock()
+        app._render_ranking = Mock()
+        app._update_controls = Mock()
+        app._set_publish_status = Mock()
+        app.session = SimpleNamespace(
+            left=None,
+            right=None,
+            reload=Mock(),
+        )
+
+        with patch("ui.sort_view.messagebox.showwarning") as showwarning:
+            SortView._finish_publish(app, result=None, error_message="API error")
+
+        showwarning.assert_called_once()
+        self.assertIn("1 oznaczonych", showwarning.call_args.args[1])
 
     def make_reset_app(self, auto_pause_enabled):
         app = object.__new__(SortView)

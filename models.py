@@ -57,6 +57,7 @@ class Rating:
     wins: int
     losses: int
     active: bool = True
+    marked_for_removal: bool = False
 
 
 @dataclass(frozen=True)

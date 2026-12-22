@@ -206,6 +206,110 @@ class RepositoryTest(unittest.TestCase):
         self.assertAlmostEqual(row["rating_a_after"], a.rating)
         self.assertAlmostEqual(row["rating_b_after"], b.rating)
 
+    def test_vote_persists_removal_marks_for_both_compared_tracks(self):
+        from elo import EloConfig, update_ratings
+
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B")])
+        update = update_ratings(1500, 0, 1500, 0, None, EloConfig())
+
+        self.repo.record_vote(
+            self.playlist,
+            "A",
+            "B",
+            None,
+            1500,
+            1500,
+            update,
+            removal_marks={"A": True, "B": False},
+        )
+
+        self.assertTrue(self.repo.get_track_rating(self.playlist, "A").marked_for_removal)
+        self.assertFalse(self.repo.get_track_rating(self.playlist, "B").marked_for_removal)
+
+        self.sync([make_item(0, "B", "B"), make_item(1, "A", "A")])
+        self.assertTrue(self.repo.get_track_rating(self.playlist, "A").marked_for_removal)
+
+    def test_reset_ratings_preserves_removal_marks(self):
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B")])
+        with self.repo.conn:
+            self.repo.conn.execute(
+                "UPDATE ratings SET marked_for_removal = 1 "
+                "WHERE playlist_id = ? AND track_key = 'A'",
+                (self.playlist,),
+            )
+
+        self.repo.reset_ratings(self.playlist)
+
+        self.assertTrue(self.repo.get_track_rating(self.playlist, "A").marked_for_removal)
+
+    def test_reset_removal_marks_only_target_playlist_and_preserves_ratings(self):
+        from elo import EloConfig, update_ratings
+
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B")])
+        self.repo.sync_playlist("PL2", "Inna", [make_item(0, "C", "C")])
+        update = update_ratings(1500, 0, 1500, 0, True, EloConfig())
+        self.repo.record_vote(
+            self.playlist, "A", "B", "A", 1500, 1500, update
+        )
+        with self.repo.conn:
+            self.repo.conn.execute(
+                "UPDATE ratings SET marked_for_removal = 1, rating = 1600, games = 3 "
+                "WHERE playlist_id = ? AND track_key = 'A'",
+                (self.playlist,),
+            )
+            self.repo.conn.execute(
+                "UPDATE ratings SET marked_for_removal = 1 "
+                "WHERE playlist_id = 'PL2' AND track_key = 'C'"
+            )
+
+        cleared_count = self.repo.reset_removal_marks(self.playlist)
+
+        self.assertEqual(cleared_count, 1)
+        a = self.repo.get_track_rating(self.playlist, "A")
+        self.assertFalse(a.marked_for_removal)
+        self.assertEqual((a.rating, a.games), (1600, 3))
+        self.assertFalse(self.repo.get_track_rating(self.playlist, "B").marked_for_removal)
+        self.assertTrue(self.repo.get_track_rating("PL2", "C").marked_for_removal)
+        self.assertEqual(self.repo.get_comparison_count(self.playlist), 1)
+
+    def test_existing_database_migrates_removal_mark_column(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from repository import Repository, SCHEMA_SQL
+
+        legacy_schema = SCHEMA_SQL.replace(
+            "    marked_for_removal INTEGER NOT NULL DEFAULT 0,\n", ""
+        )
+        temporary_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(dir=temporary_root) as directory:
+            database_path = Path(directory) / "legacy.db"
+            connection = sqlite3.connect(database_path)
+            try:
+                connection.executescript(legacy_schema)
+                connection.execute(
+                    "INSERT INTO playlists (playlist_id, name) VALUES (?, ?)",
+                    (self.playlist, "Legacy"),
+                )
+                connection.execute(
+                    "INSERT INTO ratings "
+                    "(playlist_id, track_key, rating, first_seen_at, last_seen_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (self.playlist, "A", 1510.0, "first", "last"),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+
+            migrated = Repository(database_path)
+            try:
+                rating = migrated.get_track_rating(self.playlist, "A")
+                self.assertEqual(rating.rating, 1510.0)
+                self.assertFalse(rating.marked_for_removal)
+            finally:
+                migrated.close()
+
     def test_record_vote_validates_inputs(self):
         from elo import EloConfig, update_ratings
 

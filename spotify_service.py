@@ -604,6 +604,26 @@ class SpotifyService:
 
     # -- publikacja --------------------------------------------------------
 
+    def remove_playlist_items(
+        self,
+        playlist_id: str,
+        items: Sequence[Mapping[str, Any]],
+        snapshot_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Usuwa wskazane wystapienia pozycji; zwraca nowy snapshot_id."""
+        try:
+            response = self._client.playlist_remove_specific_occurrences_of_items(
+                playlist_id,
+                list(items),
+                snapshot_id=snapshot_id,
+            )
+        except SpotifyException as exc:
+            raise translate_publish_error(exc) from exc
+        if isinstance(response, Mapping):
+            new_snapshot = response.get("snapshot_id")
+            return str(new_snapshot) if new_snapshot else None
+        return None
+
     def reorder_playlist_items(
         self,
         playlist_id: str,

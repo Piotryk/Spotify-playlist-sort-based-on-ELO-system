@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from elo import EloConfig, update_ratings
 from models import PlaylistItem, Rating
@@ -10,6 +12,9 @@ from ui.sort_view import (
     POSITION_ARROW_DOWN,
     POSITION_ARROW_SAME,
     POSITION_ARROW_UP,
+    RANKING_ROW_HEIGHT,
+    RANKING_TEXT_X,
+    SortView,
     TEXT,
     WARN,
     first_artist,
@@ -41,7 +46,13 @@ def make_item(position, track_key, *, occurrence=1, is_duplicate=False, artists=
     )
 
 
-def make_track(rating=1500.0, games=0, wins=0, rating_key="K"):
+def make_track(
+    rating=1500.0,
+    games=0,
+    wins=0,
+    rating_key="K",
+    marked_for_removal=False,
+):
     return Rating(
         track_key=rating_key,
         track_id=rating_key,
@@ -55,7 +66,53 @@ def make_track(rating=1500.0, games=0, wins=0, rating_key="K"):
         games=games,
         wins=wins,
         losses=max(0, games - wins),
+        marked_for_removal=marked_for_removal,
     )
+
+
+class RankingRenderTest(unittest.TestCase):
+    def test_marked_track_renders_visible_strikethrough(self):
+        track = make_track(marked_for_removal=True)
+        canvas = Mock()
+        canvas.yview.return_value = (0.0, 1.0)
+        canvas.winfo_height.return_value = 400
+        font = Mock()
+        font.measure.side_effect = lambda text: len(text) * 8
+        repo = SimpleNamespace(
+            get_ranked_tracks=Mock(return_value=[track]),
+            get_playlist_rating_mode=Mock(return_value="normal"),
+        )
+        view = object.__new__(SortView)
+        view.ranking_canvas = canvas
+        view.ranking_header_canvas = Mock()
+        view._ranking_tracks = []
+        view._ranking_highlights = {}
+        view._ranking_photo_items = {}
+        view._ranking_font = font
+        view._ranking_elo_font = font
+        view._ranking_arrow_font = font
+        view._small_font = font
+        view._mini_photos = {}
+        view._mini_placeholder_photo = Mock(return_value=object())
+        view._queue_mini_cover = Mock()
+        view._update_ranking_scrollregion = Mock()
+        view.session = SimpleNamespace(
+            repo=repo,
+            playlist_id="PL",
+            left=None,
+            right=None,
+            elo_config=SimpleNamespace(initial_rating=1500.0),
+        )
+
+        SortView._render_ranking(view)
+
+        canvas.create_line.assert_called_once()
+        args, kwargs = canvas.create_line.call_args
+        self.assertEqual(args[0], RANKING_TEXT_X)
+        self.assertEqual(args[1], RANKING_ROW_HEIGHT // 2)
+        self.assertEqual(args[2], RANKING_TEXT_X + font.measure("Artysta - Tytuł"))
+        self.assertEqual(args[3], RANKING_ROW_HEIGHT // 2)
+        self.assertEqual(kwargs["tags"], ("ranking_strikethrough", "key:K"))
 
 
 class RepositoryRankingTest(unittest.TestCase):

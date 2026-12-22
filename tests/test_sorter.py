@@ -86,6 +86,31 @@ class SorterTest(unittest.TestCase):
         self.assertFalse(session.progress.ready)
         self.assertEqual(session.progress.percent, 0.0)
 
+    def test_refresh_current_pair_uses_fresh_tracks_without_changing_pair(self):
+        self.sync(["A", "B", "C", "D"])
+        with self.repo.conn:
+            self.repo.conn.execute(
+                "UPDATE ratings SET marked_for_removal = 1 WHERE playlist_id = ?",
+                (self.playlist,),
+            )
+        session = self.make_session()
+        current_keys = (session.left.track_key, session.right.track_key)
+        previous_left, previous_right = session.left, session.right
+
+        self.repo.reset_removal_marks(self.playlist)
+        session.refresh_current_pair()
+
+        self.assertEqual(
+            (session.left.track_key, session.right.track_key), current_keys
+        )
+        self.assertIsNot(session.left, previous_left)
+        self.assertIsNot(session.right, previous_right)
+        self.assertFalse(session.left.marked_for_removal)
+        self.assertFalse(session.right.marked_for_removal)
+        self.assertTrue(
+            all(not track.marked_for_removal for track in session._tracks)
+        )
+
     def test_switching_matchmaking_method_keeps_pair_until_next_vote(self):
         self.sync(["A", "B", "C", "D"])
 

@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from covers import CoverCache
 from defaults import SEED_MIN_RATING, TITLE_SANITIZE_DASHES, TITLE_SANITIZE_WORDS
+from local_files import is_local_file_track
 from matcher import get_matchmaking_method, get_matchmaking_methods
 from playback import PlaybackController, PlaybackError
 from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
@@ -623,6 +624,17 @@ class SortView:
             foreground=[("disabled", "#666666")],
         )
         style.configure(
+            "Removal.TCheckbutton",
+            font=FONT_SMALL,
+            background=CARD_BG,
+            foreground=MUTED,
+        )
+        style.map(
+            "Removal.TCheckbutton",
+            background=[("active", CARD_BG)],
+            foreground=[("disabled", "#666666")],
+        )
+        style.configure(
             "Reset.TButton",
             font=("Segoe UI", 9, "bold"),
             padding=(10, 5),
@@ -738,12 +750,21 @@ class SortView:
         inner = tk.Frame(frame, bg=CARD_BG)
         inner.pack(fill="both", expand=True)
         inner.grid_columnconfigure(0, weight=1)
-        # Wiersz 4 to elastyczny odstep: okładka i tytuł są zawsze na górze,
+        # Wiersz 5 to elastyczny odstep: okładka i tytuł są zawsze na górze,
         # a przyciski zawsze na dole karty — niezaleznie od dlugosci tekstow.
-        inner.grid_rowconfigure(4, weight=1)
+        inner.grid_rowconfigure(5, weight=1)
+
+        remove_var = tk.BooleanVar(value=False)
+        remove_checkbox = ttk.Checkbutton(
+            inner,
+            text="Zaznacz do usunięcia",
+            variable=remove_var,
+            style="Removal.TCheckbutton",
+        )
+        remove_checkbox.grid(row=0, column=0, sticky="e", pady=(0, 5))
 
         cover = tk.Label(inner, bg=CARD_BG, bd=0)
-        cover.grid(row=0, column=0, pady=(0, 12))
+        cover.grid(row=1, column=0, pady=(0, 12))
 
         title = tk.Label(
             inner,
@@ -755,7 +776,7 @@ class SortView:
             justify="center",
             height=TITLE_MAX_LINES,
         )
-        title.grid(row=1, column=0)
+        title.grid(row=2, column=0)
 
         artist = tk.Label(
             inner,
@@ -767,7 +788,7 @@ class SortView:
             justify="center",
             pady=3,
         )
-        artist.grid(row=2, column=0)
+        artist.grid(row=3, column=0)
 
         meta = tk.Label(
             inner,
@@ -778,7 +799,7 @@ class SortView:
             wraplength=320,
             justify="center",
         )
-        meta.grid(row=3, column=0, pady=(0, 10))
+        meta.grid(row=4, column=0, pady=(0, 10))
 
         key_hint = "←" if side == "left" else "→"
         button = ttk.Button(
@@ -787,10 +808,10 @@ class SortView:
             style="Vote.TButton",
             command=lambda: self._vote(side),
         )
-        button.grid(row=5, column=0, pady=(4, 0))
+        button.grid(row=6, column=0, pady=(4, 0))
 
         play_row = tk.Frame(inner, bg=CARD_BG)
-        play_row.grid(row=6, column=0, pady=(10, 0))
+        play_row.grid(row=7, column=0, pady=(10, 0))
 
         play0 = ttk.Button(
             play_row,
@@ -811,6 +832,8 @@ class SortView:
         return {
             "frame": frame,
             "inner": inner,
+            "remove_var": remove_var,
+            "remove_checkbox": remove_checkbox,
             "cover": cover,
             "title": title,
             "artist": artist,
@@ -1055,6 +1078,13 @@ class SortView:
             command=self._reset_ratings,
         )
         self.reset_button.pack(side="right", padx=(8, 0))
+        self.reset_removal_button = ttk.Button(
+            action_row,
+            text="Reset oznaczeń…",
+            style="Reset.TButton",
+            command=self._reset_removal_marks,
+        )
+        self.reset_removal_button.pack(side="right", padx=(8, 0))
         # Status gotowosci: zawsze jedna linia (skracany wielokropkiem).
         ready_notice = FixedLinesLabel(
             action_row,
@@ -1422,6 +1452,16 @@ class SortView:
                 fill=TEXT,
                 tags=("ranking_label", f"key:{track.track_key}"),
             )
+            if track.marked_for_removal:
+                canvas.create_line(
+                    text_x,
+                    center_y,
+                    text_x + self._ranking_font.measure(fitted_label),
+                    center_y,
+                    fill=TEXT,
+                    width=1,
+                    tags=("ranking_strikethrough", f"key:{track.track_key}"),
+                )
             color = ranking_elo_color(
                 track,
                 initial_rating,
@@ -1949,6 +1989,39 @@ class SortView:
             ACCENT,
         )
 
+    def _reset_removal_marks(self) -> None:
+        if self._publishing:
+            return
+        confirmed = messagebox.askokcancel(
+            "Reset oznaczeń",
+            "Wyczyścić wszystkie oznaczenia do usunięcia tej playlisty?\n\n"
+            "• Ratingi i historia porównań pozostaną bez zmian.\n"
+            "• Zmianę można cofnąć, ponownie oznaczając utwory.\n\n"
+            "Kontynuować?",
+            icon="warning",
+            default=messagebox.CANCEL,
+            parent=self.root,
+        )
+        if not confirmed:
+            return
+        try:
+            cleared_count = self.session.repo.reset_removal_marks(
+                self.session.playlist_id
+            )
+        except Exception as exc:
+            self._set_reset_status(
+                f"⚠ Nie udało się zresetować oznaczeń: {exc}", WARN
+            )
+            return
+
+        self.session.refresh_current_pair()
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+        self._set_reset_status(
+            f"Wyczyszczono oznaczenia do usunięcia: {cleared_count} utworów.",
+            ACCENT,
+        )
+
     def _update_publish_button(self) -> None:
         if self.publisher is None:
             self.publish_button.configure(state="disabled", style="PublishIdle.TButton")
@@ -1972,6 +2045,9 @@ class SortView:
         for side in ("left", "right"):
             track = self.session.left if side == "left" else self.session.right
             card = self.cards[side]
+            card["remove_checkbox"].configure(
+                state="normal" if (not locked and track is not None) else "disabled"
+            )
             card["button"].configure(
                 state="normal" if (not locked and track is not None) else "disabled"
             )
@@ -1991,6 +2067,9 @@ class SortView:
             card["play1"].configure(state="normal" if can_seek_1m else "disabled")
         self.pause_button.configure(state="disabled" if locked else "normal")
         self.reset_button.configure(state="disabled" if locked else "normal")
+        self.reset_removal_button.configure(
+            state="disabled" if locked else "normal"
+        )
         has_pair = self.session.left is not None and self.session.right is not None
         self.draw_button.configure(
             state="normal" if (not locked and has_pair) else "disabled"
@@ -2012,6 +2091,13 @@ class SortView:
                 "Playlista jest pusta — nie ma czego sortować.", WARN
             )
             return
+
+        self._publish_local_marked_count = sum(
+            1
+            for track in self.session.repo.get_active_tracks(self.session.playlist_id)
+            if track.marked_for_removal
+            and is_local_file_track(track.is_local, track.uri, track.artists)
+        )
 
         if self._playback_active:
             self._request_pause(silent=True)
@@ -2077,14 +2163,23 @@ class SortView:
 
         if error_message is not None:
             self._set_publish_status(f"Błąd publikacji: {error_message}", WARN)
+            local_marked_count = getattr(self, "_publish_local_marked_count", 0)
+            if local_marked_count:
+                self._show_unremovable_warning(local_marked_count)
+            self._publish_local_marked_count = 0
             return
         if result is None:
             return
         if result.verified:
             summary = (
                 f"Zaktualizowano kolejność: {result.total_items} pozycji, "
-                f"{result.operations} przesunięć."
+                f"{result.operations} przesunięć"
             )
+            if result.removed_count:
+                summary += (
+                    f", usunięto {result.removed_count} oznaczonych wystąpień"
+                )
+            summary += "."
             notes = []
             changes = describe_sync_changes(result.sync)
             if changes:
@@ -2125,6 +2220,21 @@ class SortView:
             during = describe_sync_changes(result.readback_sync)
             extra = f" Wykryte zmiany playlisty: {during}." if during else ""
             self._set_publish_status(f"⚠ {summary}{extra}", WARN)
+        unremovable_count = max(
+            result.unremovable_count,
+            getattr(self, "_publish_local_marked_count", 0),
+        )
+        self._publish_local_marked_count = 0
+        if unremovable_count:
+            self._show_unremovable_warning(unremovable_count)
+
+    def _show_unremovable_warning(self, count: int) -> None:
+        messagebox.showwarning(
+            "Niektórych pozycji nie usunięto",
+            f"{count} oznaczonych plików lokalnych lub pozycji bez Spotify track ID "
+            "nie można usunąć ze Spotify. Pozostały na playliście i nadal są oznaczone.",
+            parent=self.root,
+        )
 
     # -- renderowanie i glosy ---------------------------------------------
 
@@ -2150,6 +2260,8 @@ class SortView:
             card["title"].configure(text="—")
             card["artist"].configure(text="")
             card["meta"].configure(text="")
+            card["remove_var"].set(False)
+            card["remove_checkbox"].configure(state="disabled")
             card["button"].configure(
                 text=f"{arrow}  Wybieram ({key_hint})", state="disabled"
             )
@@ -2158,6 +2270,8 @@ class SortView:
             self._load_cover(side, None)
             return
 
+        card["remove_var"].set(bool(track.marked_for_removal))
+        card["remove_checkbox"].configure(state="normal")
         card["title"].configure(text=self._fit_title(sanitize_title(track.name)))
         card["artist"].configure(text=first_artist(track.artists))
         meta = format_duration(track.duration_ms)
@@ -2206,7 +2320,17 @@ class SortView:
         self._last_vote_ts = now
 
         try:
-            result = self.session.record_vote(side)
+            result = self.session.record_vote(
+                side,
+                removal_marks={
+                    self.session.left.track_key: bool(
+                        self.cards["left"]["remove_var"].get()
+                    ),
+                    self.session.right.track_key: bool(
+                        self.cards["right"]["remove_var"].get()
+                    ),
+                },
+            )
         except Exception as exc:
             messagebox.showerror(
                 "Błąd zapisu",

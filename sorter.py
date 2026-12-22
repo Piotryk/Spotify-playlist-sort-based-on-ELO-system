@@ -3,7 +3,7 @@
 import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from elo import EloConfig, update_ratings
 from local_files import is_local_file_track
@@ -91,6 +91,16 @@ class SortSession:
         self.progress = self._compute_progress()
         self._advance_pair(exclude_pair=None)
 
+    def refresh_current_pair(self) -> None:
+        """Odswieza utwory z bazy, zachowujac biezaca pare."""
+        left_key = self.left.track_key if self.left is not None else None
+        right_key = self.right.track_key if self.right is not None else None
+        self._tracks = self.repo.get_active_tracks(self.playlist_id)
+        by_key = {track.track_key: track for track in self._tracks}
+        self.left = by_key.get(left_key)
+        self.right = by_key.get(right_key)
+        self.progress = self._compute_progress()
+
     def restart(self, backup_dir=None) -> RestartResult:
         """Kopia bazy -> calkowity reset ratingow biezacej playlisty -> reload.
 
@@ -172,7 +182,11 @@ class SortSession:
         self._matchmaking_state.reset_tournament()
         return True
 
-    def record_vote(self, winner_side: str) -> VoteResult:
+    def record_vote(
+        self,
+        winner_side: str,
+        removal_marks: Optional[Mapping[str, bool]] = None,
+    ) -> VoteResult:
         """Zapisuje wynik ('left'/'right'/'draw'), aktualizuje ELO i wybiera pare."""
         if self.left is None or self.right is None:
             raise RuntimeError("Brak pary do porownania (playlista ma mniej niz 2 aktywne utwory)")
@@ -203,6 +217,7 @@ class SortSession:
             left_before.rating,
             right_before.rating,
             update,
+            removal_marks=removal_marks,
         )
 
         # Odswiezamy stan z bazy (spojnosc z zapisem) i wybieramy kolejna pare.

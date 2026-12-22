@@ -33,6 +33,8 @@ class PublishResult:
     first_mismatch_index: Optional[int]
     expected_title: Optional[str]
     actual_title: Optional[str]
+    removed_count: int = 0
+    unremovable_count: int = 0
 
 
 def build_target_order(
@@ -171,12 +173,50 @@ class Publisher:
             rating.track_key: rating
             for rating in self.repository.get_active_tracks(self.playlist_id)
         }
-        target_items = build_target_order(data.items, ratings)
-        current_keys = [item.item_key for item in data.items]
+        marked_keys = {
+            track_key
+            for track_key, rating in ratings.items()
+            if rating.marked_for_removal
+        }
+        positions_by_uri: Dict[str, List[int]] = {}
+        unremovable_keys = set()
+        for item in data.items:
+            if item.track_key not in marked_keys:
+                continue
+            uri = str(item.uri or "")
+            track_id = uri[len("spotify:track:"):] if uri.startswith("spotify:track:") else ""
+            if item.is_local or not track_id:
+                unremovable_keys.add(item.track_key)
+                continue
+            positions_by_uri.setdefault(uri, []).append(int(item.position))
+
+        removal_items = [
+            {"uri": uri, "positions": sorted(positions)}
+            for uri, positions in sorted(positions_by_uri.items())
+        ]
+        removed_positions = {
+            position
+            for positions in positions_by_uri.values()
+            for position in positions
+        }
+        snapshot_id = data.snapshot_id
+        if removal_items:
+            new_snapshot = self.service.remove_playlist_items(
+                self.playlist_id,
+                removal_items,
+                snapshot_id=snapshot_id,
+            )
+            if new_snapshot:
+                snapshot_id = new_snapshot
+
+        remaining_items = [
+            item for item in data.items if int(item.position) not in removed_positions
+        ]
+        target_items = build_target_order(remaining_items, ratings)
+        current_keys = [item.item_key for item in remaining_items]
         target_keys = [item.item_key for item in target_items]
         operations = plan_reorders(current_keys, target_keys)
 
-        snapshot_id = data.snapshot_id
         total = len(operations)
         if progress_callback is not None:
             progress_callback(0, total)
@@ -229,4 +269,6 @@ class Publisher:
             first_mismatch_index=mismatch,
             expected_title=expected_title,
             actual_title=actual_title,
+            removed_count=len(removed_positions),
+            unremovable_count=len(unremovable_keys),
         )

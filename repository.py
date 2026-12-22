@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from defaults import INITIAL_RATING
 from elo import EloUpdate
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS ratings (
     wins INTEGER NOT NULL DEFAULT 0,
     losses INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
+    marked_for_removal INTEGER NOT NULL DEFAULT 0,
     first_seen_at TEXT NOT NULL,
     last_seen_at TEXT NOT NULL,
     PRIMARY KEY (playlist_id, track_key)
@@ -130,6 +131,7 @@ def _row_to_rating(row: sqlite3.Row) -> Rating:
         wins=int(row["wins"]),
         losses=int(row["losses"]),
         active=bool(row["active"]),
+        marked_for_removal=bool(row["marked_for_removal"]),
     )
 
 
@@ -157,6 +159,14 @@ class Repository:
         self.conn.execute("PRAGMA foreign_keys = ON")
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
+            rating_columns = {
+                row["name"] for row in self.conn.execute("PRAGMA table_info(ratings)")
+            }
+            if "marked_for_removal" not in rating_columns:
+                self.conn.execute(
+                    "ALTER TABLE ratings ADD COLUMN marked_for_removal "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -375,7 +385,7 @@ class Repository:
         rows = self.conn.execute(
             """
             SELECT track_key, track_id, uri, name, artists, image_url, duration_ms,
-                   is_local, rating, games, wins, losses, active
+                   is_local, rating, games, wins, losses, active, marked_for_removal
             FROM ratings
             WHERE playlist_id = ? AND active = 1
             ORDER BY rating DESC, wins DESC, track_key ASC
@@ -394,7 +404,7 @@ class Repository:
         rows = self.conn.execute(
             """
             SELECT track_key, track_id, uri, name, artists, image_url, duration_ms,
-                   is_local, rating, games, wins, losses, active
+                   is_local, rating, games, wins, losses, active, marked_for_removal
             FROM ratings
             WHERE playlist_id = ? AND active = 1
             """,
@@ -429,7 +439,7 @@ class Repository:
         row = self.conn.execute(
             """
             SELECT track_key, track_id, uri, name, artists, image_url, duration_ms,
-                   is_local, rating, games, wins, losses, active
+                   is_local, rating, games, wins, losses, active, marked_for_removal
             FROM ratings
             WHERE playlist_id = ? AND track_key = ?
             """,
@@ -450,26 +460,43 @@ class Repository:
         rating_b_before: float,
         update: EloUpdate,
         now: Optional[str] = None,
+        removal_marks: Optional[Mapping[str, bool]] = None,
     ) -> int:
         """Zapisuje pojedynek i aktualizuje ratingi obu utworow w jednej transakcji."""
         if track_a_key == track_b_key:
             raise ValueError("Nie mozna porownac utworu z samym soba")
         if winner_key is not None and winner_key not in (track_a_key, track_b_key):
             raise ValueError("winner_key musi byc jednym z porownywanych utworow")
+        if removal_marks is not None and set(removal_marks) != {
+            track_a_key,
+            track_b_key,
+        }:
+            raise ValueError("removal_marks musi zawierac oba porownywane utwory")
         now = now or utc_now_iso()
         a_won = int(winner_key == track_a_key) if winner_key is not None else 0
         b_won = int(winner_key == track_b_key) if winner_key is not None else 0
         a_lost = int(winner_key == track_b_key) if winner_key is not None else 0
         b_lost = int(winner_key == track_a_key) if winner_key is not None else 0
+        mark_a = (
+            int(bool(removal_marks[track_a_key]))
+            if removal_marks is not None
+            else None
+        )
+        mark_b = (
+            int(bool(removal_marks[track_b_key]))
+            if removal_marks is not None
+            else None
+        )
 
         with self.conn:
             cur = self.conn.execute(
                 """
                 UPDATE ratings
-                SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?
+                SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?,
+                    marked_for_removal = COALESCE(?, marked_for_removal)
                 WHERE playlist_id = ? AND track_key = ?
                 """,
-                (float(update.rating_a), a_won, a_lost, playlist_id, track_a_key),
+                (float(update.rating_a), a_won, a_lost, mark_a, playlist_id, track_a_key),
             )
             if cur.rowcount != 1:
                 raise KeyError(f"Brak utworu w ratings: {track_a_key}")
@@ -477,10 +504,11 @@ class Repository:
             cur = self.conn.execute(
                 """
                 UPDATE ratings
-                SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?
+                SET rating = ?, games = games + 1, wins = wins + ?, losses = losses + ?,
+                    marked_for_removal = COALESCE(?, marked_for_removal)
                 WHERE playlist_id = ? AND track_key = ?
                 """,
-                (float(update.rating_b), b_won, b_lost, playlist_id, track_b_key),
+                (float(update.rating_b), b_won, b_lost, mark_b, playlist_id, track_b_key),
             )
             if cur.rowcount != 1:
                 raise KeyError(f"Brak utworu w ratings: {track_b_key}")
@@ -665,6 +693,14 @@ class Repository:
             value = float(initial_rating)
             seeds = {key: value for key in ordered_keys}
 
+        existing_marks = {
+            row["track_key"]: int(row["marked_for_removal"])
+            for row in self.conn.execute(
+                "SELECT track_key, marked_for_removal FROM ratings WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchall()
+        }
+
         self.conn.execute(
             "DELETE FROM comparisons WHERE playlist_id = ?", (playlist_id,)
         )
@@ -677,9 +713,9 @@ class Repository:
                 INSERT INTO ratings (
                     track_key, track_id, uri, name, artists, image_url,
                     duration_ms, is_local, rating, games, wins, losses,
-                    active, first_seen_at, last_seen_at, playlist_id
+                    active, marked_for_removal, first_seen_at, last_seen_at, playlist_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?, ?)
                 """,
                 (
                     row["track_key"],
@@ -691,6 +727,7 @@ class Repository:
                     int(row["duration_ms"]),
                     int(row["is_local"]),
                     float(seeds[row["track_key"]]),
+                    existing_marks.get(row["track_key"], 0),
                     now,
                     now,
                     playlist_id,
@@ -804,6 +841,20 @@ class Repository:
                     playlist_id, [row["track_key"] for row in rows]
                 )
         return len(rows)
+
+    @_synchronized
+    def reset_removal_marks(self, playlist_id: str) -> int:
+        """Czysci oznaczenia do usuniecia wylacznie dla wskazanej playlisty."""
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                UPDATE ratings
+                SET marked_for_removal = 0
+                WHERE playlist_id = ? AND marked_for_removal = 1
+                """,
+                (playlist_id,),
+            )
+        return int(cur.rowcount)
 
     # -- settings ----------------------------------------------------------
 

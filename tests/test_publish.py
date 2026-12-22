@@ -163,6 +163,7 @@ class FakePublishService:
         self.apply = apply
         self.fetch_calls = []
         self.reorder_calls = []
+        self.remove_calls = []
         self.fail_at_call = None
 
     def fetch_playlist(self, playlist_id):
@@ -201,6 +202,27 @@ class FakePublishService:
             ]
         if self.snapshot is not None:
             self.snapshot = f"s{call_index}"
+        return self.snapshot
+
+    def remove_playlist_items(self, playlist_id, items, snapshot_id=None):
+        self.remove_calls.append(
+            {
+                "playlist_id": playlist_id,
+                "items": items,
+                "snapshot_id": snapshot_id,
+            }
+        )
+        positions = {
+            position
+            for item in items
+            for position in item.get("positions", [])
+        }
+        self.items = [
+            replace(item, position=index)
+            for index, item in enumerate(self.items)
+            if item.position not in positions
+        ]
+        self.snapshot = f"remove{len(self.remove_calls)}"
         return self.snapshot
 
 
@@ -297,6 +319,45 @@ class PublisherTest(unittest.TestCase):
         self.assertEqual(result.operations, len(service.reorder_calls))
         active = self.repo.get_active_tracks(self.playlist_id)
         self.assertEqual(len(active), 4)
+
+    def test_publish_removes_all_marked_track_occurrences_and_keeps_marked_local(self):
+        local = make_item(
+            3,
+            "L",
+            uri="spotify:local:Artist:Album:Title:180",
+            is_local=True,
+        )
+        items = [
+            make_item(0, "A", occurrence=1),
+            make_item(1, "B"),
+            make_item(2, "A", occurrence=2, is_duplicate=True),
+            local,
+        ]
+        service = FakePublishService(items)
+        publisher = Publisher(service, self.repo, self.playlist_id)
+        self.repo.sync_playlist(self.playlist_id, "Testy", items, snapshot_id="s0")
+        with self.repo.conn:
+            self.repo.conn.execute(
+                "UPDATE ratings SET marked_for_removal = 1 "
+                "WHERE playlist_id = ? AND track_key IN ('A', 'L')",
+                (self.playlist_id,),
+            )
+
+        result = publisher.publish()
+
+        self.assertTrue(result.verified)
+        self.assertEqual(result.removed_count, 2)
+        self.assertEqual(result.unremovable_count, 1)
+        self.assertEqual([item.item_key for item in service.items], ["B#1", "L#1"])
+        self.assertEqual(len(service.remove_calls), 1)
+        self.assertEqual(
+            service.remove_calls[0]["items"],
+            [{"uri": "spotify:track:A", "positions": [0, 2]}],
+        )
+        self.assertFalse(self.repo.get_track_rating(self.playlist_id, "A").active)
+        local_rating = self.repo.get_track_rating(self.playlist_id, "L")
+        self.assertTrue(local_rating.active)
+        self.assertTrue(local_rating.marked_for_removal)
 
     def test_publish_identity_order_makes_no_calls(self):
         items = [make_item(0, "A"), make_item(1, "B")]
@@ -451,6 +512,21 @@ class FakeReorderClient:
         self.response = response
         self.error = error
         self.calls = []
+        self.remove_calls = []
+
+    def playlist_remove_specific_occurrences_of_items(
+        self, playlist_id, items, snapshot_id=None
+    ):
+        self.remove_calls.append(
+            {
+                "playlist_id": playlist_id,
+                "items": items,
+                "snapshot_id": snapshot_id,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.response
 
     def playlist_reorder_items(
         self, playlist_id, range_start=None, insert_before=None,
@@ -494,6 +570,36 @@ class SpotifyServicePublishTest(unittest.TestCase):
                 }
             ],
         )
+
+    def test_remove_passes_positions_and_returns_new_snapshot(self):
+        client = FakeReorderClient(response={"snapshot_id": "REMOVED"})
+        items = [{"uri": "spotify:track:A", "positions": [0, 3]}]
+
+        result = self.service(client).remove_playlist_items(
+            "PL1", items, snapshot_id="OLD_SNAP"
+        )
+
+        self.assertEqual(result, "REMOVED")
+        self.assertEqual(
+            client.remove_calls,
+            [
+                {
+                    "playlist_id": "PL1",
+                    "items": items,
+                    "snapshot_id": "OLD_SNAP",
+                }
+            ],
+        )
+
+    def test_remove_translates_spotify_error(self):
+        error = SpotifyException(
+            403, -1, "https://api.spotify.com/v1/playlists/PL1/items:\n Forbidden"
+        )
+        with self.assertRaises(PublishError) as ctx:
+            self.service(FakeReorderClient(error=error)).remove_playlist_items(
+                "PL1", [{"uri": "spotify:track:A", "positions": [0]}]
+            )
+        self.assertEqual(ctx.exception.code, "forbidden")
 
     def test_reorder_handles_missing_response_or_snapshot(self):
         self.assertIsNone(self.service(FakeReorderClient(response=None)).reorder_playlist_items("PL1", 0, 1))
