@@ -22,6 +22,17 @@ class PlaylistItem:
 
 
 @dataclass(frozen=True)
+class PlaylistSummary:
+    """Pozycja na liscie playlist uzytkownika (F11)."""
+
+    playlist_id: str
+    name: str
+    track_count: Optional[int]
+    owner: str
+    image_url: Optional[str]
+
+
+@dataclass(frozen=True)
 class PlaylistData:
     playlist_id: str
     name: str

@@ -7,7 +7,8 @@ from dotenv import load_dotenv
 
 from elo import EloConfig
 
-# Playlista na teraz (hardcoded): "Testy eloooooo"
+# Dawny staly wybor playlisty; od F11 uzytkownik wybiera playliste w aplikacji
+# (zapamietane w ustawieniach SQLite: last_playlist_id / auto_open_playlist_id).
 PLAYLIST_ID = "7tf81h3cB1RYQAiRErIxX4"
 
 BASE_DIR = Path(__file__).resolve().parent

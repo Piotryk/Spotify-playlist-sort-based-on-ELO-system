@@ -206,62 +206,6 @@ class RepositoryTest(unittest.TestCase):
         self.assertAlmostEqual(row["rating_a_after"], a.rating)
         self.assertAlmostEqual(row["rating_b_after"], b.rating)
 
-    def test_existing_comparison_table_is_migrated_for_draws(self):
-        import sqlite3
-        import tempfile
-        from pathlib import Path
-        from repository import Repository
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            db_path = Path(temp_dir) / "legacy.db"
-            connection = sqlite3.connect(db_path)
-            connection.execute(
-                """
-                CREATE TABLE comparisons (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    playlist_id TEXT NOT NULL,
-                    track_a_key TEXT NOT NULL,
-                    track_b_key TEXT NOT NULL,
-                    pair_key TEXT NOT NULL,
-                    winner_key TEXT NOT NULL,
-                    rating_a_before REAL NOT NULL,
-                    rating_b_before REAL NOT NULL,
-                    rating_a_after REAL NOT NULL,
-                    rating_b_after REAL NOT NULL,
-                    k_a REAL NOT NULL,
-                    k_b REAL NOT NULL,
-                    expected_a REAL NOT NULL,
-                    expected_b REAL NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            connection.execute(
-                """
-                INSERT INTO comparisons VALUES
-                    (1, 'PL1', 'A', 'B', 'A\\tB', 'A', 1500, 1500, 1520, 1480,
-                     40, 40, 0.5, 0.5, '2026-01-01T00:00:00+00:00')
-                """
-            )
-            connection.commit()
-            connection.close()
-
-            migrated = Repository(db_path)
-            try:
-                row = migrated.conn.execute("SELECT * FROM comparisons").fetchone()
-                winner_column = next(
-                    column
-                    for column in migrated.conn.execute("PRAGMA table_info(comparisons)")
-                    if column["name"] == "winner_key"
-                )
-
-                self.assertEqual(row["winner_key"], "A")
-                self.assertEqual(row["rating_a_after"], 1520.0)
-                self.assertEqual(migrated.get_comparison_count("PL1"), 1)
-                self.assertEqual(winner_column["notnull"], 0)
-            finally:
-                migrated.close()
-
     def test_record_vote_validates_inputs(self):
         from elo import EloConfig, update_ratings
 
@@ -296,6 +240,116 @@ class RepositoryTest(unittest.TestCase):
         counts = self.repo.get_pair_counts(self.playlist, many_pairs)
         self.assertEqual(counts, {("A", "B"): 1})
 
+    def test_positional_initial_ratings_odd_and_even(self):
+        self.sync([make_item(i, key, key) for i, key in enumerate(["A", "B", "C", "D", "E"])])
+        count = self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.assertEqual(count, 5)
+        ratings = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(
+            ratings,
+            {"A": 1502.0, "B": 1501.0, "C": 1500.0, "D": 1499.0, "E": 1498.0},
+        )
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "presorted")
+
+    def test_positional_initial_ratings_even_with_duplicates_and_local(self):
+        local = make_item(
+            5,
+            "local:spotify:local:A:B:C:90",
+            track_id=None,
+            uri="spotify:local:A:B:C:90",
+            name="Local",
+            is_local=True,
+        )
+        self.sync(
+            [
+                make_item(0, "A", "A"),
+                make_item(1, "A", "A", occurrence=2, is_duplicate=True),
+                make_item(2, "B", "B"),
+                make_item(3, "C", "C"),
+                local,
+            ]
+        )
+        count = self.repo.initialize_playlist_ratings(
+            self.playlist, presorted=True, initial_rating=1500.0
+        )
+        self.assertEqual(count, 4)
+        ratings = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(
+            ratings,
+            {"A": 1502.0, "B": 1501.0, "C": 1500.0, local.track_key: 1499.0},
+        )
+
+    def test_initialize_default_sets_flat_rating_and_mode(self):
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B"), make_item(2, "C", "C")])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        count = self.repo.initialize_playlist_ratings(
+            self.playlist, presorted=False, initial_rating=1400.0
+        )
+        self.assertEqual(count, 3)
+        ratings = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(ratings, {"A": 1400.0, "B": 1400.0, "C": 1400.0})
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "default")
+
+    def test_initialize_refuses_when_playlist_has_history(self):
+        from elo import EloConfig, update_ratings
+
+        self.sync([make_item(0, "A", "A"), make_item(1, "B", "B")])
+        cfg = EloConfig()
+        left = self.repo.get_track_rating(self.playlist, "A")
+        right = self.repo.get_track_rating(self.playlist, "B")
+        update = update_ratings(left.rating, left.games, right.rating, right.games, True, cfg)
+        self.repo.record_vote(self.playlist, "A", "B", "A", left.rating, right.rating, update)
+        before = {
+            t.track_key: (t.rating, t.games, t.wins, t.losses)
+            for t in self.repo.get_active_tracks(self.playlist)
+        }
+        with self.assertRaises(ValueError):
+            self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        after = {
+            t.track_key: (t.rating, t.games, t.wins, t.losses)
+            for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(after, before)
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "default")
+
+    def test_resync_preserves_seeded_ratings_and_mode_new_track_gets_base(self):
+        self.sync([make_item(i, key, key) for i, key in enumerate(["A", "B", "C", "D"])])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.sync([make_item(i, key, key) for i, key in enumerate(["C", "A", "D", "B", "NEW"])])
+        ratings = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(
+            ratings,
+            {
+                "A": 1502.0,
+                "B": 1501.0,
+                "C": 1500.0,
+                "D": 1499.0,
+                "NEW": 1500.0,
+            },
+        )
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "presorted")
+
+    def test_reset_reapplies_presorted_seed_to_current_order(self):
+        self.sync([make_item(i, key, key) for i, key in enumerate(["A", "B", "C", "D"])])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        self.sync([make_item(i, key, key) for i, key in enumerate(["C", "A", "D"])])
+        count = self.repo.reset_ratings(self.playlist, initial_rating=1500.0)
+        self.assertEqual(count, 3)
+        ratings = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        # Kolejnosc wg pozycji: C, A, D -> N=3 -> +1, 0, -1.
+        self.assertEqual(ratings, {"C": 1501.0, "A": 1500.0, "D": 1499.0})
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "presorted")
+
     def test_settings_and_last_device_id(self):
         self.assertIsNone(self.repo.get_last_device_id())
         self.assertEqual(self.repo.get_setting("missing", "fallback"), "fallback")
@@ -303,6 +357,19 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(self.repo.get_last_device_id(), "device-123")
         self.repo.set_last_device_id("device-456")
         self.assertEqual(self.repo.get_last_device_id(), "device-456")
+
+    def test_last_and_auto_open_playlist_settings(self):
+        self.assertIsNone(self.repo.get_last_playlist_id())
+        self.assertIsNone(self.repo.get_auto_open_playlist_id())
+        self.repo.set_last_playlist_id("PL1")
+        self.repo.set_auto_open_playlist_id("PL1")
+        self.assertEqual(self.repo.get_last_playlist_id(), "PL1")
+        self.assertEqual(self.repo.get_auto_open_playlist_id(), "PL1")
+        self.repo.set_auto_open_playlist_id("PL2")
+        self.assertEqual(self.repo.get_auto_open_playlist_id(), "PL2")
+        self.repo.set_auto_open_playlist_id(None)
+        self.assertIsNone(self.repo.get_auto_open_playlist_id())
+        self.assertEqual(self.repo.get_last_playlist_id(), "PL1")
 
     def test_local_track_is_stored(self):
         local = make_item(

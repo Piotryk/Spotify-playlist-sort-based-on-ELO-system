@@ -1,14 +1,36 @@
 """Klient Spotify: autoryzacja, pobieranie playlisty, playback (publikacja w F5)."""
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import spotipy
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyOAuth
 
-from models import PlaylistData, PlaylistItem
+from models import PlaylistData, PlaylistItem, PlaylistSummary
 from playback import Device, PlaybackError
 from publisher import PublishError
+
+
+def _coerce_int(value: Any) -> Optional[int]:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _playlist_total(meta: Any) -> Optional[int]:
+    """Odczyta liczbe pozycji playlisty z metadanych (tracks.total / items.total)."""
+    if not isinstance(meta, Mapping):
+        return None
+    for container_key in ("tracks", "items"):
+        container = meta.get(container_key)
+        if isinstance(container, Mapping):
+            total = _coerce_int(container.get("total"))
+            if total is not None:
+                return total
+    return None
 
 
 def _join_artists(artists: Any) -> str:
@@ -156,6 +178,75 @@ def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
     return result
 
 
+def parse_playlist_summary(raw: Any) -> Optional[PlaylistSummary]:
+    """Zamienia surowy obiekt playlisty z API na PlaylistSummary (F11)."""
+    if not isinstance(raw, Mapping):
+        return None
+    playlist_id = raw.get("id")
+    if not playlist_id:
+        return None
+    name = str(raw.get("name") or playlist_id)
+    track_count: Optional[int] = None
+    for container_key in ("tracks", "items"):
+        container = raw.get(container_key)
+        if not isinstance(container, Mapping):
+            continue
+        total = container.get("total")
+        if total is None:
+            continue
+        try:
+            track_count = int(total)
+        except (TypeError, ValueError):
+            track_count = None
+        break
+    owner = ""
+    owner_raw = raw.get("owner")
+    if isinstance(owner_raw, Mapping):
+        owner = str(owner_raw.get("display_name") or owner_raw.get("id") or "")
+    return PlaylistSummary(
+        playlist_id=str(playlist_id),
+        name=name,
+        track_count=track_count,
+        owner=owner,
+        image_url=_first_image(raw.get("images")),
+    )
+
+
+def build_playlist_summaries(raw_items: Sequence[Any]) -> List[PlaylistSummary]:
+    result: List[PlaylistSummary] = []
+    for raw in raw_items:
+        summary = parse_playlist_summary(raw)
+        if summary is not None:
+            result.append(summary)
+    return result
+
+
+def translate_fetch_error(exc: SpotifyException) -> str:
+    """Czytelny komunikat bledu pobierania listy/playlisty z Spotify."""
+    if exc.http_status == 401:
+        return (
+            "Autoryzacja Spotify wygasła lub jest niepełna — uruchom aplikację "
+            "ponownie i zaloguj się."
+        )
+    if exc.http_status == 403:
+        return (
+            "Spotify odmówiło dostępu do playlisty lub listy playlist "
+            "(sprawdź uprawnienia SCOPE_MASTER w .env)."
+        )
+    if exc.http_status == 404:
+        return "Nie znaleziono playlisty na Spotify (mógł zostać usunięty lub zmienił się ID)."
+    if exc.http_status == 429:
+        return (
+            "Spotify chwilowo ograniczyło liczbę zapytań — odczekaj chwilę "
+            "i spróbuj ponownie."
+        )
+    raw_msg = str(getattr(exc, "msg", "") or "")
+    message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
+    if message:
+        return f"Spotify odrzuciło zapytanie: {message}"
+    return f"Nie udało się pobrać danych ze Spotify (HTTP {exc.http_status})."
+
+
 def translate_playback_error(exc: SpotifyException) -> PlaybackError:
     """Zamienia wyjatek spotipy na PlaybackError z czytelnym komunikatem."""
     reason = str(getattr(exc, "reason", "") or "").upper()
@@ -274,11 +365,53 @@ class SpotifyService:
         )
         self._client = spotipy.Spotify(auth_manager=self._auth)
 
-    def fetch_playlist(self, playlist_id: str) -> PlaylistData:
-        """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja)."""
+    def list_user_playlists(
+        self, on_progress: Optional[Callable[[int, Optional[int]], None]] = None
+    ) -> List[PlaylistSummary]:
+        """Pobiera wszystkie playlisty uzytkownika (z paginacja, F11).
+
+        `on_progress(loaded, total)` jest wolane po kazdej stronie; `total`
+        pochodzi z odpowiedzi Spotify (moze byc `None`, gdy API go nie poda).
+        """
+        summaries: List[PlaylistSummary] = []
+        page = self._client.current_user_playlists(limit=50, offset=0)
+        total: Optional[int] = None
+        first_page = True
+        while page:
+            if first_page:
+                first_page = False
+                total = _coerce_int(page.get("total"))
+                if on_progress is not None:
+                    on_progress(0, total)
+            summaries.extend(build_playlist_summaries(page.get("items") or []))
+            if total is None:
+                total = _coerce_int(page.get("total"))
+            if on_progress is not None:
+                on_progress(len(summaries), total)
+            next_url = page.get("next")
+            if not next_url:
+                break
+            page = self._client.next(page)
+        if first_page and on_progress is not None:
+            on_progress(0, 0)
+        return summaries
+
+    def fetch_playlist(
+        self,
+        playlist_id: str,
+        on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
+    ) -> PlaylistData:
+        """Pobiera metadane playlisty i wszystkie jej elementy (z paginacja).
+
+        `on_progress(loaded, total)` jest wolane po metadanych (0, total) i po
+        kazdej stronie elementow; `total` to liczba pozycji z API.
+        """
         meta = self._client.playlist(playlist_id)
         name = str(meta.get("name") or playlist_id)
         snapshot_id = meta.get("snapshot_id")
+        total = _playlist_total(meta)
+        if on_progress is not None:
+            on_progress(0, total)
 
         raw_items: List[Any] = []
         page = self._client.playlist_items(
@@ -288,7 +421,12 @@ class SpotifyService:
             additional_types=("track", "episode"),
         )
         while page:
+            page_total = _coerce_int(page.get("total"))
+            if total is None and page_total is not None:
+                total = page_total
             raw_items.extend(page.get("items") or [])
+            if on_progress is not None:
+                on_progress(len(raw_items), total)
             next_url = page.get("next")
             if not next_url:
                 break

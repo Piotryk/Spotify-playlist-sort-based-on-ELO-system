@@ -430,6 +430,34 @@ class SessionRestartTest(unittest.TestCase):
         self.assertEqual(session.progress.votes, 0)
         self.assertFalse(session.progress.ready)
 
+    def test_restart_reapplies_presorted_seed_and_reports_mode(self):
+        self.sync([make_item(i, key, key) for i, key in enumerate(["A", "B", "C", "D"])])
+        self.repo.initialize_playlist_ratings(self.playlist, presorted=True)
+        session = self.make_session(seed=3)
+        self.assertEqual(
+            {t.track_key: t.rating for t in session.repo.get_active_tracks(self.playlist)},
+            {"A": 1502.0, "B": 1501.0, "C": 1500.0, "D": 1499.0},
+        )
+        session.record_vote("left")
+        result = session.restart(backup_dir=self.backups)
+        self.assertEqual(result.rating_mode, "presorted")
+        self.assertEqual(result.track_count, 4)
+        after = {
+            t.track_key: t.rating for t in self.repo.get_active_tracks(self.playlist)
+        }
+        self.assertEqual(after, {"A": 1502.0, "B": 1501.0, "C": 1500.0, "D": 1499.0})
+        self.assertEqual(self.repo.get_playlist_rating_mode(self.playlist), "presorted")
+        self.assertEqual(self.repo.get_comparison_count(self.playlist), 0)
+        self.assertEqual(session.progress.votes, 0)
+
+    def test_restart_default_mode_reports_default(self):
+        self.sync(track_items(["A", "B", "C"]))
+        session = self.make_session()
+        result = session.restart(backup_dir=self.backups)
+        self.assertEqual(result.rating_mode, "default")
+        for track in self.repo.get_active_tracks(self.playlist):
+            self.assertEqual(track.rating, 1500.0)
+
     def test_restart_single_track_playlist_has_no_pair(self):
         self.sync(track_items(["ONLY"]))
         session = self.make_session()

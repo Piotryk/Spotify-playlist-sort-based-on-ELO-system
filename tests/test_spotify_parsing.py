@@ -212,5 +212,188 @@ class PlaylistParsingTest(unittest.TestCase):
         self.assertEqual(items[1].image_url, "http://img/track")
 
 
+from spotify_service import SpotifyService, build_playlist_summaries, translate_fetch_error
+
+
+class FakeLibraryClient:
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls = []
+
+    def current_user_playlists(self, limit, offset):
+        self.calls.append(("first", limit, offset))
+        return self.pages[0]
+
+    def next(self, page):
+        self.calls.append(("next",))
+        index = self.pages.index(page) + 1
+        return self.pages[index] if index < len(self.pages) else None
+
+
+class PlaylistSummaryParsingTest(unittest.TestCase):
+    def test_parses_name_count_owner_and_cover(self):
+        raw = [
+            {
+                "id": "PL1",
+                "name": "Moja lista",
+                "tracks": {"total": 42},
+                "owner": {"display_name": "Piotr", "id": "piotr"},
+                "images": [{"url": "http://img/big"}, {"url": "http://img/small"}],
+            },
+            {
+                "id": "PL2",
+                "name": "",
+                "tracks": {"total": "7"},
+                "owner": {"id": "other"},
+                "images": [],
+            },
+        ]
+        summaries = build_playlist_summaries(raw)
+        self.assertEqual(len(summaries), 2)
+        first, second = summaries
+        self.assertEqual(first.playlist_id, "PL1")
+        self.assertEqual(first.name, "Moja lista")
+        self.assertEqual(first.track_count, 42)
+        self.assertEqual(first.owner, "Piotr")
+        self.assertEqual(first.image_url, "http://img/big")
+        self.assertEqual(second.playlist_id, "PL2")
+        self.assertEqual(second.name, "PL2")
+        self.assertEqual(second.track_count, 7)
+        self.assertEqual(second.owner, "other")
+        self.assertIsNone(second.image_url)
+
+    def test_missing_fields_and_invalid_items_are_tolerated(self):
+        add = {
+            "id": "PL_ADD",
+            "name": "Discover",
+            "items": {"total": 10},
+            "owner": {"display_name": "Spotify"},
+        }
+        summaries = build_playlist_summaries(
+            [None, "junk", {"name": "no id"}, add]
+        )
+        self.assertEqual(len(summaries), 1)
+        summary = summaries[0]
+        self.assertEqual(summary.playlist_id, "PL_ADD")
+        self.assertEqual(summary.track_count, 10)
+        self.assertIsNone(summary.image_url)
+
+    def test_service_paginates_playlists(self):
+        page1 = {
+            "items": [{"id": "PL1", "name": "Pierwsza", "tracks": {"total": 2}}],
+            "next": "http://next",
+            "total": 2,
+        }
+        page2 = {
+            "items": [{"id": "PL2", "name": "Druga", "tracks": {"total": 3}}],
+            "next": None,
+            "total": 2,
+        }
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = FakeLibraryClient([page1, page2])
+        events = []
+        result = service.list_user_playlists(
+            on_progress=lambda loaded, total: events.append((loaded, total))
+        )
+        self.assertEqual([p.playlist_id for p in result], ["PL1", "PL2"])
+        self.assertEqual(service._client.calls, [("first", 50, 0), ("next",)])
+        self.assertEqual(events, [(0, 2), (1, 2), (2, 2)])
+
+    def test_service_playlist_progress_total_comes_only_from_api(self):
+        page1 = {
+            "items": [{"id": "PL1", "name": "Pierwsza"}],
+            "next": "http://next",
+        }
+        page2 = {
+            "items": [{"id": "PL2", "name": "Druga"}],
+            "next": None,
+        }
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = FakeLibraryClient([page1, page2])
+        events = []
+        service.list_user_playlists(
+            on_progress=lambda loaded, total: events.append((loaded, total))
+        )
+        self.assertEqual(events, [(0, None), (1, None), (2, None)])
+
+    def test_fetch_playlist_reports_loaded_and_total_items(self):
+        class FakePlaylistClient:
+            def __init__(self):
+                self.pages = [
+                    {
+                        "items": [
+                            {"track": {"id": "T1", "uri": "spotify:track:T1", "name": "A"}},
+                            {"track": {"id": "T2", "uri": "spotify:track:T2", "name": "B"}},
+                        ],
+                        "next": "http://next",
+                        "total": 3,
+                    },
+                    {
+                        "items": [
+                            {"track": {"id": "T3", "uri": "spotify:track:T3", "name": "C"}}
+                        ],
+                        "next": None,
+                        "total": 3,
+                    },
+                ]
+                self.calls = []
+
+            def playlist(self, playlist_id):
+                self.calls.append(("meta", playlist_id))
+                return {
+                    "name": "Moja lista",
+                    "snapshot_id": "SNAP",
+                    "tracks": {"total": 3},
+                }
+
+            def playlist_items(self, playlist_id, **kwargs):
+                self.calls.append(("items", playlist_id, kwargs.get("offset")))
+                return self.pages[0]
+
+            def next(self, page):
+                index = self.pages.index(page) + 1
+                return self.pages[index] if index < len(self.pages) else None
+
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = FakePlaylistClient()
+        events = []
+        data = service.fetch_playlist(
+            "PL1",
+            on_progress=lambda loaded, total: events.append((loaded, total)),
+        )
+        self.assertEqual(data.name, "Moja lista")
+        self.assertEqual([item.track_key for item in data.items], ["T1", "T2", "T3"])
+        self.assertEqual(events, [(0, 3), (2, 3), (3, 3)])
+
+    def test_fetch_playlist_progress_falls_back_to_items_total(self):
+        class FakeClient:
+            def playlist(self, playlist_id):
+                return {"name": "Bez tracks.total", "snapshot_id": None}
+
+            def playlist_items(self, playlist_id, **kwargs):
+                return {
+                    "items": [{"track": {"id": "T1", "name": "A"}}],
+                    "next": None,
+                    "total": 1,
+                }
+
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = FakeClient()
+        events = []
+        service.fetch_playlist(
+            "PL1",
+            on_progress=lambda loaded, total: events.append((loaded, total)),
+        )
+        self.assertEqual(events, [(0, None), (1, 1)])
+
+    def test_translate_fetch_errors(self):
+        from spotipy.exceptions import SpotifyException
+
+        self.assertIn("Autoryzacja", translate_fetch_error(SpotifyException(401, -1, "x")))
+        self.assertIn("Nie znaleziono", translate_fetch_error(SpotifyException(404, -1, "x")))
+        self.assertIn("ograniczy", translate_fetch_error(SpotifyException(429, -1, "x")))
+        self.assertIn("HTTP 500", translate_fetch_error(SpotifyException(500, -1, "")))
+
+
 if __name__ == "__main__":
     unittest.main()
