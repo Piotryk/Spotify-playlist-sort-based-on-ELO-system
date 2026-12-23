@@ -11,12 +11,12 @@ LANGUAGE_SETTING_KEY = "ui_language"
 
 _TEXTS = {
     "app.chooser_title": {
-        "en": "Spotify Sorter ELO — Playlists",
-        "pl": "Spotify Sorter ELO — wybór playlisty",
+        "en": "Spotify Sorter ELO",
+        "pl": "Spotify Sorter ELO",
     },
     "app.sort_title": {
-        "en": "Spotify Sorter ELO — {name}",
-        "pl": "Spotify Sorter ELO — {name}",
+        "en": "Spotify Sorter ELO",
+        "pl": "Spotify Sorter ELO ",
     },
     "language.english": {"en": "EN", "pl": "EN"},
     "language.polish": {"en": "PL", "pl": "PL"},

@@ -92,7 +92,7 @@ class AppController:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _setup_window(self) -> None:
-        self.root.title(tr("app.chooser_title", self.language))
+        self.root.title(tr("app.chooser_title"))
         self.root.configure(bg=BASE_BG)
         width, height = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)
