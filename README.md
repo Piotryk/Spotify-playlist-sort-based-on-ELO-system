@@ -1,111 +1,99 @@
-# SpotifySort ELO
+# SpotifySorterELO
 
-[English version](README%20-%20en.md)
+[Polish version](README%20-%20pl.md)
 
-Aplikacja do sortowania playlisty Spotify przez porównywanie utworów parami. Każdy wybór aktualizuje lokalne ratingi ELO, a gdy kolejność jest już gotowa, możesz jednym przyciskiem zapisać ją z powrotem na Spotify. Dane (ratingi, historia, ustawienia) są przechowywane lokalnie w SQLite, więc możesz przerwać pracę i wrócić do niej później.
+SpotifySorterELO helps you sort your Spotify playlist by preference by comparing tracks in pairs. You choose the track you like more, and the app updates local ELO ratings. When the order is ready, you can save it back to Spotify. Progress is stored locally, so you can close the app and come back to it later.
 
-## Wymagania
+## Requirements
 
-- Windows i Python 3.11 (projekt korzysta z `.venv`).
-- Konto Spotify Premium oraz otwarta aplikacja Spotify na telefonie lub komputerze — potrzebne do odtwarzania. Porównywanie, ranking i reset działają bez Premium; publikacja wymaga zalogowanego konta z uprawnieniami do modyfikacji playlisty.
-- Aplikacja w [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) z redirect URI zgodnym z `.env` (domyślnie `http://127.0.0.1:8080/callback`).
+- Windows and Python 3.11 (the project uses `.venv`).
+- Playback requires a Spotify Premium account and the Spotify app open on your phone or computer. Comparing, ranking, resetting, and publishing work without Premium; publishing requires an account with permission to modify the playlist.
+- Access to the Spotify API: [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
 
-## Konfiguracja
+## Configuration
 
-1. Skopiuj `.env.example` do `.env` i uzupełnij `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET` oraz `SPOTIPY_CLIENT_URL`.
-2. `SCOPE_MASTER` w `.env` musi zawierać:
+1. Copy `.env.example` to `.env` and fill in `SPOTIPY_CLIENT_ID`, `SPOTIPY_CLIENT_SECRET`, and `SPOTIPY_CLIENT_URL` (Redirect URIs).
+2. `SCOPE_MASTER` in `.env` must include:
    `playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-read-playback-state user-modify-playback-state`.
-3. Po zmianie zakresu uprawnień usuń plik `data/oauth_cache` i zaloguj się ponownie przy następnym starcie (Spotify otworzy przeglądarkę).
+3. After changing the permission scope, delete `data/oauth_cache` and sign in again on the next launch (Spotify will open your browser).
 
-Sekrety są trzymane wyłącznie w `.env` (poza repozytorium). Token OAuth, baza `data/spotify_sort_elo.db`, kopie zapasowe `data/backups/` i cache okładek `data/cache/covers/` znajdują się w katalogu `data/`.
+Settings, comparison history, backups, and covers are stored locally in the `data/` directory. The `.env` file is not part of the repository.
+If you want to change any parameters (e.g. the parameters used to calculate ELO), they are all in `defaults.py`.
 
+## Language and copying text
 
-## Język i kopiowanie tekstu
+- The app starts in English by default. The **EN | PL** switch on the playlist selection screen and in the sorting view changes the language; your choice is remembered.
 
-Aplikacja domyślnie uruchamia się po angielsku. Mały przełącznik **EN | PL** na ekranie wyboru playlisty i w sorterze pozwala zmienić język; wybór jest zapisywany i przywracany po restarcie.
-Obcenie dostępne są: polski i angielski. 
+## How to use
 
-## Jak używać
+### 1. Choose a playlist
 
-### 1. Wybierz playlistę
+On first launch, Spotify opens a browser for authorization.
 
-Przy pierwszym uruchomieniu Spotify otworzy przeglądarkę w celu autoryzacji.
+After startup, you'll see a list of your playlists (private and shared). The most recently selected playlist is highlighted. Click **Refresh** to reload the list, or **Select** on a playlist to start sorting.
 
-Po starcie zobaczysz listę swoich playlist (prywatnych i współdzielonych). Ostatnio wybrana playlista jest podświetlona. Kliknij **Wybierz**, aby przejść do widoku sortowania.
+Above the list is the **Pre-sorted** checkbox:
 
-Nad listą znajduje się checkbox **Wstępnie posortowana**:
+- If the playlist has no comparison history yet, checking it gives tracks initial ratings based on their order in the playlist.
+- If the playlist already has comparison history, this setting is ignored and the saved ratings are used.
+- The mode is remembered for each playlist. It will be applied again after resetting ratings.
 
-- Jeśli playlista nie ma jeszcze żadnej historii porównań, zaznaczenie nadaje ratingi startowe według kolejności utworów na playliście.
-- Gdy playlista ma już historię porównań , checkbox jest ignorowany i obowiązują zapisane ratingi.
-- Tryb startowy jest zapamiętywany per playlista — reset ratingów ponownie stosuje ten sam tryb i odświeża pozycje startowe do aktualnej kolejności playlisty.
-- Zaznaczenie jest pamiętane w sesji po powrocie do wyboru playlist; przy starcie z włączonym „Otwieraj na tej playliście” checkbox odzwierciedla tryb, w jakim otwarto playlistę.
+### 2. Compare tracks
 
-### 2. Porównuj utwory
+In the sorting screen you'll see two track cards. Choose the one you like more with the **Choose** button or the `←` / `→` key. If the tracks are equally good, click **Draw** or press `↓`.
 
-W widoku sortowania widzisz dwie karty utworów. Wybierz ten utwór który bardziej lubisz przyciskiem **Wybieram** albo klawiszem `←` / `→`. Jeśli utwory są równe, kliknij **Remis** pod napisem „VS” albo naciśnij `↓`.
+- After each choice, the next pair appears automatically.
+- **Pairing** offers four modes: **Mini-tournament (default)** compares smaller groups of tracks with the fewest games, **Fewest games** picks pairs based on game count and rating, **Random** picks pairs at random, and **Keep one** keeps one track from the previous pair and picks its next opponent.
+- The progress bar shows how many tracks already have the minimum number of comparisons (5 by default) needed for meaningful results. Once the threshold is reached, the **Ready to sort!** status appears — you can keep comparing to refine the results.
+- On the left is the **ELO ranking** panel with the current order that will be saved to Spotify. The panel is for viewing only. Colors mean: green — winner of the last comparison, red — loser, yellow — track with no comparisons, neutral — the rest.
+- In **Pre-sorted** mode, the ranking also shows an arrow for the change relative to the starting position: green `↑` — moved up, red `↓` — moved down, neutral `-` — unchanged.
+- On each card you can check **Mark for removal**. The choice is saved together with your vote or draw; a marked track still takes part in comparisons, and its name is struck through in the ranking. It will be removed from the playlist when you update it on Spotify. You can clear marks with the **Reset marks…** button.
+- Each playlist's session is saved locally and resumed after restarting the app. New tracks on the playlist get an initial rating, and tracks removed from the playlist are skipped.
 
-- Po każdym wyborze ELO jest przeliczane i zapisywane, a na ekranie pojawia się kolejna para.
-- Dropdown **Dobór par** oferuje cztery tryby: domyślny **Mini-turniej** (do 10 utworów z najmniejszą liczbą gier, 3 porównania na podzbiór), obecny dobór oparty na liczbie gier i ratingu, **Losowy** oraz **Zachowaj jedno**. W mini-turnieju wartości 10 i 3, a w trybie „Zachowaj jedno” prawdopodobieństwo 100%, można zmienić w `defaults.py`.
-- Pasek postępu pokazuje, ile utworów ma już minimalną liczbę gier (domyślnie 5). Po osiągnięciu progu pojawia się status **Gotowe do sortowania** — nadal możesz porównywać dalej, aby doprecyzować wyniki.
-- Po lewej stronie znajduje się panel **Ranking ELO** z aktualną kolejnością (posortowaną tak samo, jak zapisze ją publikacja). Kolory oznaczają: zielony — zwycięzca ostatniego porównania, czerwony — przegrany, żółty — utwór bez gier z ratingiem startowym, neutralny — pozostałe. Panel jest tylko informacyjny.
-- Na każdej karcie możesz zaznaczyć **Zaznacz do usunięcia**. Stan zapisuje się po głosie lub remisie; oznaczony utwór nadal bierze udział w porównaniach, a jego nazwa w rankingu jest przekreślona. Zmiana checkboxa bez rozstrzygnięcia pary nie jest jeszcze zapisana. Oznaczone uwory zostaną usunięte z playlisty w momeice użycia **Aktualizuj na Spotify**.
-- Dla playlisty otwartej w trybie **Wstępnie posortowana** dochodzi strzałka zmiany względem pozycji startowej: zielona `↑` — utwór awansował, czerwona `↓` — spadł, neutralny `-` — bez zmiany. Pozycja startowa jest ustalana przy rozpoczęciu pracy w tym trybie i nie zmienia się po publikacji ani sortowaniu (nowe utwory są dopisywane na końcu kolejności startowej, usunięte pomijane).
-- Obok liczby aktywnych utworów (w statystykach pod kartami i w nagłówku) pokazywany jest licznik **plików lokalnych**. Liczone są unikalne aktywne utwory logiczne (duplikaty tego samego utworu są zwijane): zarówno klasyczne pliki lokalne, jak i współczesne pozycje Spotify „Local Files” (odcinki prywatnego show). Zwykłe odcinki podcastów nie są wliczane. Licznik aktualizuje się po zmianie playlisty, publikacji i resecie.
-- ELO w interfejsie jest pokazywane jako liczba całkowita (obliczenia i zapis pozostają liczbami zmiennoprzecinkowymi). Na kartach i w rankingu widać pierwszego wykonawcę, a tytuł jest skracany tylko na potrzeby prezentacji (usuwane są nawiasy oraz końcowe fragmenty po myślniku zawierające słowa typu `edit`, `remix`, `remaster`, `feat.`, `version`, `mix`).
-- Sesja zapisuje się lokalnie dla każdej playlisty i wznawia po ponownym uruchomieniu. Nowe utwory na playliście dostają rating startowy i wchodzą do porównań, a usunięte są dezaktywowane z zachowaniem historii.
+### 3. Playback (optional)
 
-### 3. Odtwarzanie (opcjonalnie)
+Each card has **▶ From 0:00** and **▶ From 1:00** buttons. In the header you'll find a shared **⏸ Pause** button, the **Auto-pause** checkbox, and the playback status.
 
-Na każdej karcie są przyciski **▶ Od 0:00** i **▶ Od 1:00**. W nagłówku znajdziesz wspólną **⏸ Pauza**, checkbox **Auto-pauza** i status odtwarzania.
+- Spotify must be open on an active device (phone or computer). The app selects the device automatically and remembers the last one.
+- **Auto-pause** (on by default) stops the music after a vote or draw. If you uncheck it, playback continues.
+- Tracks shorter than 75 seconds don't have an active **From 1:00** button.
+- Classic local files cannot be played through Spotify — their playback buttons are disabled. Modern Spotify “Local Files” entries work like regular tracks.
+- Playback errors (no Premium, no active device, Spotify app closed, etc.) appear as a clear message in the header and don't block comparisons.
+- Tracks unavailable in your Spotify market have disabled playback buttons, and a message appears on the card and in the header. You can still compare and save such tracks to the playlist. This doesn't apply to episodes or local files.
 
-- Spotify musi być otwarte na aktywnym urządzeniu (telefonie lub komputerze); aplikacja sama wybiera urządzenie i zapamiętuje ostatnie.
-- **Auto-pauza** (domyślnie włączona) zatrzymuje muzykę po głosie lub remisie. Po odznaczeniu odtwarzanie trwa dalej. Ustawienie jest zapamiętywane.
-- Reset ratingów również zatrzymuje muzykę tylko wtedy, gdy **Auto-pauza** jest włączona.
-- Utwory krótsze niż 75 sekund nie mają aktywnego przycisku „Od 1:00”.
-- Klasyczne pliki lokalne (`is_local`) nie mogą być odtwarzane przez Spotify — przyciski playbacku są dla nich nieaktywne. Współczesne pozycje „Local Files” Spotify działają jak zwykłe utwory. Oba formaty są wliczane do licznika „pliki lokalne” w statystykach i nagłówku.
-- Błędy odtwarzania (brak Premium, brak aktywnego urządzenia, zamknięta aplikacja Spotify itp.) pojawiają się jako czytelny komunikat w nagłówku i nie blokują porównywania.
-- Dostępność utworów w Twoim rynku jest sprawdzana już przy wczytywaniu playlisty (na podstawie danych Spotify dla kraju konta). Utwory oznaczone jako niedostępne mają od razu nieaktywne przyciski odtwarzania, a na karcie i w nagłówku pojawia się komunikat „Utwór nie jest dostępny w Twoim rynku Spotify”. Nie dotyczy to publikacji ani rankingu — takie utwory nadal można porównywać i zapisywać na playliście. Gdy playlista nie zawiera informacji o dostępności, sprawdzenie odbywa się przy pierwszej próbie odtworzenia (tylko dla `spotify:track:...`, z komunikatem zawierającym kraj); odcinki i pliki lokalne nie są blokowane w ten sposób, a błędy sprawdzania nie blokują odtwarzania.
+### 4. Update the playlist on Spotify
 
-### 4. Zaktualizuj playlistę na Spotify
+The **Update on Spotify** button is highlighted once the threshold is reached, but you can use it at any time.
 
-Przycisk **Aktualizuj na Spotify** znajduje się po lewej stronie wiersza akcji pod paskiem postępu. Po osiągnięciu progu jest wyróżniony kolorem, ale możesz go użyć w dowolnym momencie.
+- It orders track positions on Spotify according to the ranking panel and removes all occurrences of tracks marked for removal from Spotify. Duplicate songs are placed at the end of the playlist.
+- Changes apply only to the currently selected playlist.
+- Marked local files and other items that cannot be removed stay in the playlist and remain marked. Due to API limitations, they must be removed from the playlist manually.
+- Before saving, the app refreshes the playlist and takes any changes into account: new tracks get an initial rating, and removed tracks disappear.
+- In **Pre-sorted** mode, publishing changes the order on Spotify, but the arrows in the ranking still show the change relative to the original starting position.
+- After a successful publish, the button stays disabled until the next comparison; after an error, you can try again right away. While publishing, voting, playback, and closing the window are blocked.
 
-- Usuwa ze Spotify wszystkie wystąpienia oznaczonych utworów z identyfikatorem track, a następnie sortuje pozostałe pozycje według panelu rankingu: najwyższe ELO, przy remisie więcej wygranych, potem pierwotna pozycja. Zmiany dotyczą tylko tej playlisty.
-- Oznaczone pliki lokalne i inne pozycje bez Spotify track ID nie mogą być usunięte; pozostają na playliście i nadal są oznaczone. Podczas aktualizacji aplikacja ostrzega o nich również wtedy, gdy publikacja zakończy się błędem.
-- Przed zapisem aplikacja odświeża playlistę i uwzględnia ewentualne zmiany (nowe utwory dostają rating startowy, usunięte są pomijane).
-- Po usunięciu i zmianie kolejności aplikacja sprawdza, czy playlista na Spotify rzeczywiście ma oczekiwaną zawartość i kolejność. Wynik pokazuje się pod przyciskami; jeśli nie można było usunąć oznaczonych pozycji bez track ID, pojawia się ostrzegawcze okno dialogowe.
-- W trybie „Wstępnie posortowana” publikacja zmienia kolejność na Spotify, ale nie zmienia zapisanych pozycji startowych używanych do strzałek w rankingu.
-- Po udanej publikacji przycisk blokuje się do następnego porównania (po błędzie możesz od razu ponowić). Na czas publikacji głosowanie, playback i zamykanie okna są zablokowane.
+### 5. Reset ratings and marks
 
-### 5. Reset ratingów
+The **Reset ratings…** button is on the right side of the action row. It's useful when the user has changed or the entire playlist has been replaced.
 
-Przycisk **Reset ratingów…** znajduje się po prawej stronie wiersza akcji, z dala od publikacji. Przydaje się, gdy zmienił się użytkownik albo cała playlista została wymieniona.
+- Before resetting, a backup of the data is created automatically in `data/backups/`.
+- The reset restores active tracks to their starting state, clears comparison history, and sets progress to 0%. In **Pre-sorted** mode, all arrows in the ranking become neutral.
+- The reset doesn't change the playlist on Spotify or other playlists. If **Auto-pause** is enabled, it also stops the music.
 
-- Po kliknięciu pojawia się potwierdzenie z domyślnym **Anuluj**.
-- Przed resetem automatycznie powstaje kopia bazy w `data/backups/`.
-- Reset przywraca aktywnym utworom stan startowy (rating domyślny albo ponowny seed pozycyjny, jeśli playlista była w trybie „Wstępnie posortowana”), czyści historię porównań i ustawia postęp na 0%. W trybie „Wstępnie posortowana” pozycje startowe strzałek są odświeżane do aktualnej kolejności (po resecie wszystkie strzałki są neutralne). Nie zmienia playlisty na Spotify ani innych playlist w bazie.
-- Wynik resetu pojawia się w obszarze komunikatów i znika po następnym porównaniu.
+The **Reset marks…** button clears only removal marks on the current playlist. Ratings and comparison history remain unchanged.
 
-### 6. Automatyczne otwieranie playlisty i inne ustawienia
+### 6. Automatic playlist opening and other settings
 
-- **Otwieraj na tej playliście** (checkbox w nagłówku widoku sortowania): przy następnym starcie aplikacja od razu otworzy tę playlistę i pominie listę playlist. Ustawienie jest zapamiętywane; odznaczenie przywraca start od listy playlist.
-- **Powrót do wyboru playlist** wraca do listy playlist bez ponownego pobierania jej ze Spotify, jeśli była już wczytana w danej sesji. Gdy lista nie była jeszcze ładowana (np. przy starcie z włączonym „Otwieraj na tej playliście”), zostanie pobrana ze Spotify.
-- **Auto-pauza** jest zapamiętywana lokalnie (opisana wyżej).
+- **Open this playlist on startup** (checkbox in the sorting view header): on the next launch, the app opens this playlist right away and skips the playlist list. The setting is remembered.
+- **Back to playlists** returns to the playlist list. It uses the cache if the list was already loaded in this session. Otherwise, the current list is fetched from Spotify.
+- **Auto-pause** is remembered locally.
 
-### Skróty klawiszowe
+### Keyboard shortcuts
 
-| Klawisz | Działanie |
+| Key | Action |
 |---|---|
-| `←` / `→` | wybór lewego / prawego utworu |
-| `↓` | remis bieżącej pary |
-| `Spacja` | pauza odtwarzania |
-| `Shift` + `←` / `→` | odtwórz lewy / prawy utwór od 0:00 |
-| `Ctrl` + `←` / `→` | odtwórz lewy / prawy utwór od 1:00 |
-
-## Testy
-
-```powershell
-.venv\Scripts\python.exe -m unittest discover -s tests
-```
-
-Testy nie wymagają połączenia ze Spotify ani konta Premium.
+| `←` / `→` | choose the left / right track |
+| `↓` | mark the current pair as a draw |
+| `Space` | pause playback |
+| `Shift` + `←` / `→` | play the left / right track from 0:00 |
+| `Ctrl` + `←` / `→` | play the left / right track from 1:00 |
