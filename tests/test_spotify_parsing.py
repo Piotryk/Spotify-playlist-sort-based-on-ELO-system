@@ -211,6 +211,33 @@ class PlaylistParsingTest(unittest.TestCase):
         self.assertEqual(items[1].artists, "Artist")
         self.assertEqual(items[1].image_url, "http://img/track")
 
+    def test_parses_playability_and_restriction_reason(self):
+        unavailable = track("T1")
+        unavailable["is_playable"] = False
+        unavailable["restrictions"] = {"reason": "market"}
+        available = track("T2")
+        available["is_playable"] = True
+        wrapper_level = {"is_playable": False, "restrictions": {"reason": "Market"}}
+        wrapper_level["track"] = track("T3")
+
+        items = build_playlist_items(
+            [
+                {"track": unavailable},
+                {"track": available},
+                wrapper_level,
+                {"track": track("T4")},
+            ]
+        )
+
+        self.assertIs(items[0].is_playable, False)
+        self.assertEqual(items[0].restriction_reason, "market")
+        self.assertIs(items[1].is_playable, True)
+        self.assertIsNone(items[1].restriction_reason)
+        self.assertIs(items[2].is_playable, False)
+        self.assertEqual(items[2].restriction_reason, "market")
+        self.assertIsNone(items[3].is_playable)
+        self.assertIsNone(items[3].restriction_reason)
+
 
 from spotify_service import SpotifyService, build_playlist_summaries, translate_fetch_error
 
@@ -386,13 +413,113 @@ class PlaylistSummaryParsingTest(unittest.TestCase):
         )
         self.assertEqual(events, [(0, None), (1, 1)])
 
+    def test_fetch_playlist_passes_user_market_and_parses_playability(self):
+        class FakeClient:
+            def __init__(self):
+                self.pages = [
+                    {
+                        "items": [
+                            {
+                                "track": {
+                                    "id": "T1",
+                                    "uri": "spotify:track:T1",
+                                    "name": "Unavailable",
+                                    "is_playable": False,
+                                    "restrictions": {"reason": "market"},
+                                }
+                            }
+                        ],
+                        "next": "http://next?market=PL",
+                        "total": 2,
+                        "market": "PL",
+                    },
+                    {
+                        "items": [
+                            {
+                                "track": {
+                                    "id": "T2",
+                                    "uri": "spotify:track:T2",
+                                    "name": "Available",
+                                    "is_playable": True,
+                                }
+                            }
+                        ],
+                        "next": None,
+                        "total": 2,
+                    },
+                ]
+                self.me_calls = 0
+                self.items_calls = []
+                self.next_pages = []
+
+            def me(self):
+                self.me_calls += 1
+                return {"country": "pl"}
+
+            def playlist(self, playlist_id):
+                return {
+                    "name": "Lista",
+                    "snapshot_id": "SNAP",
+                    "tracks": {"total": 2},
+                }
+
+            def playlist_items(self, playlist_id, **kwargs):
+                self.items_calls.append(kwargs)
+                return self.pages[0]
+
+            def next(self, page):
+                self.next_pages.append(page)
+                index = self.pages.index(page) + 1
+                return self.pages[index] if index < len(self.pages) else None
+
+        client = FakeClient()
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = client
+        data = service.fetch_playlist("PL1")
+
+        self.assertEqual(client.me_calls, 1)
+        self.assertEqual(len(client.items_calls), 1)
+        self.assertEqual(client.items_calls[0]["market"], "PL")
+        self.assertEqual(len(client.next_pages), 1)
+        self.assertEqual(
+            [(item.track_key, item.is_playable, item.restriction_reason) for item in data.items],
+            [("T1", False, "market"), ("T2", True, None)],
+        )
+        # Cache playbacku jest juz uzupelniony danymi z playlisty.
+        self.assertIn("spotify:track:T1", service._playability_cache)
+        self.assertIsNone(service._playability_cache["spotify:track:T2"])
+
+    def test_fetch_playlist_without_market_signal_does_not_fail(self):
+        class FakeClient:
+            def me(self):
+                raise RuntimeError("profile unavailable")
+
+            def playlist(self, playlist_id):
+                return {"name": "Lista", "snapshot_id": None}
+
+            def playlist_items(self, playlist_id, **kwargs):
+                self.kwargs = kwargs
+                return {
+                    "items": [{"track": {"id": "T1", "name": "A"}}],
+                    "next": None,
+                    "total": 1,
+                }
+
+        client = FakeClient()
+        service = SpotifyService.__new__(SpotifyService)
+        service._client = client
+        data = service.fetch_playlist("PL1")
+
+        self.assertNotIn("market", client.kwargs)
+        self.assertIsNone(data.items[0].is_playable)
+
     def test_translate_fetch_errors(self):
         from spotipy.exceptions import SpotifyException
 
-        self.assertIn("Autoryzacja", translate_fetch_error(SpotifyException(401, -1, "x")))
-        self.assertIn("Nie znaleziono", translate_fetch_error(SpotifyException(404, -1, "x")))
-        self.assertIn("ograniczy", translate_fetch_error(SpotifyException(429, -1, "x")))
-        self.assertIn("HTTP 500", translate_fetch_error(SpotifyException(500, -1, "")))
+        self.assertIn("Autoryzacja", translate_fetch_error(SpotifyException(401, -1, "x"), "pl"))
+        self.assertIn("Nie znaleziono", translate_fetch_error(SpotifyException(404, -1, "x"), "pl"))
+        self.assertIn("ograniczy", translate_fetch_error(SpotifyException(429, -1, "x"), "pl"))
+        self.assertIn("HTTP 500", translate_fetch_error(SpotifyException(500, -1, ""), "pl"))
 
 
 if __name__ == "__main__":

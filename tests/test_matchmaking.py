@@ -42,6 +42,7 @@ class MatchmakingUiTests(unittest.TestCase):
     def test_selection_is_rolled_back_while_publishing(self):
         app = object.__new__(SortView)
         app._publishing = True
+        app.language = "pl"
         app.matchmaking_var = _FakeVar("Inna metoda")
         app.session = SimpleNamespace(matchmaking_method=DEFAULT_MATCHMAKING_METHOD)
 

@@ -9,6 +9,7 @@ from spotipy.oauth2 import SpotifyOAuth
 from models import PlaylistData, PlaylistItem, PlaylistSummary
 from playback import Device, PlaybackError
 from publisher import PublishError
+from ui.translations import fetch_error_text
 
 
 def _coerce_int(value: Any) -> Optional[int]:
@@ -104,6 +105,31 @@ def _resolve_artists(track: Mapping[str, Any]) -> str:
     return "Nieznany artysta"
 
 
+def _parse_playability(wrapper: Mapping[str, Any], track: Mapping[str, Any]):
+    """Odczytuje `is_playable` i powod ograniczenia z elementu playlisty.
+
+    Spotify zwraca te pola na obiekcie utworu (gdy zapytanie ma `market`);
+    akceptujemy tez wariant na wrapperze. Brak sygnalu -> `(None, None)`.
+    """
+    raw_playable = track.get("is_playable")
+    if raw_playable is None:
+        raw_playable = wrapper.get("is_playable")
+    if raw_playable is None:
+        is_playable = None
+    else:
+        is_playable = bool(raw_playable)
+
+    restrictions = track.get("restrictions")
+    if not isinstance(restrictions, Mapping):
+        restrictions = wrapper.get("restrictions")
+    reason = None
+    if isinstance(restrictions, Mapping):
+        raw_reason = str(restrictions.get("reason") or "").strip().lower()
+        if raw_reason:
+            reason = raw_reason
+    return is_playable, reason
+
+
 def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
     """Zamienia surowe elementy playlisty Spotify na PlaylistItem.
 
@@ -170,6 +196,7 @@ def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
             duration_ms = int(track.get("duration_ms") or 0)
         except (TypeError, ValueError):
             duration_ms = 0
+        is_playable, restriction_reason = _parse_playability(wrapper, track)
 
         result.append(
             PlaylistItem(
@@ -184,6 +211,8 @@ def build_playlist_items(raw_items: Sequence[Any]) -> List[PlaylistItem]:
                 duration_ms=duration_ms,
                 is_local=is_local,
                 is_duplicate=count > 1,
+                is_playable=is_playable,
+                restriction_reason=restriction_reason,
             )
         )
 
@@ -233,30 +262,10 @@ def build_playlist_summaries(raw_items: Sequence[Any]) -> List[PlaylistSummary]:
     return result
 
 
-def translate_fetch_error(exc: SpotifyException) -> str:
-    """Czytelny komunikat bledu pobierania listy/playlisty z Spotify."""
-    if exc.http_status == 401:
-        return (
-            "Autoryzacja Spotify wygasła lub jest niepełna — uruchom aplikację "
-            "ponownie i zaloguj się."
-        )
-    if exc.http_status == 403:
-        return (
-            "Spotify odmówiło dostępu do playlisty lub listy playlist "
-            "(sprawdź uprawnienia SCOPE_MASTER w .env)."
-        )
-    if exc.http_status == 404:
-        return "Nie znaleziono playlisty na Spotify (mógł zostać usunięty lub zmienił się ID)."
-    if exc.http_status == 429:
-        return (
-            "Spotify chwilowo ograniczyło liczbę zapytań — odczekaj chwilę "
-            "i spróbuj ponownie."
-        )
-    raw_msg = str(getattr(exc, "msg", "") or "")
-    message = raw_msg.splitlines()[-1].strip() if raw_msg else ""
-    if message:
-        return f"Spotify odrzuciło zapytanie: {message}"
-    return f"Nie udało się pobrać danych ze Spotify (HTTP {exc.http_status})."
+def translate_fetch_error(exc: SpotifyException, language: str = "en") -> str:
+    """Return a localized fetch error while retaining unknown API diagnostics."""
+    raw_message = str(getattr(exc, "msg", "") or "")
+    return fetch_error_text(int(exc.http_status or 0), raw_message, language)
 
 
 def translate_playback_error(
@@ -454,13 +463,16 @@ class SpotifyService:
         if on_progress is not None:
             on_progress(0, total)
 
+        market = self._get_user_market()
         raw_items: List[Any] = []
-        page = self._client.playlist_items(
-            playlist_id,
-            limit=100,
-            offset=0,
-            additional_types=("track", "episode"),
-        )
+        items_kwargs: Dict[str, Any] = {
+            "limit": 100,
+            "offset": 0,
+            "additional_types": ("track", "episode"),
+        }
+        if market:
+            items_kwargs["market"] = market
+        page = self._client.playlist_items(playlist_id, **items_kwargs)
         while page:
             page_total = _coerce_int(page.get("total"))
             if total is None and page_total is not None:
@@ -474,6 +486,7 @@ class SpotifyService:
             page = self._client.next(page)
 
         items = tuple(build_playlist_items(raw_items))
+        self._remember_playability(items, market)
         return PlaylistData(
             playlist_id=playlist_id,
             name=name,
@@ -513,9 +526,12 @@ class SpotifyService:
         """Kraj rynku uzytkownika z profilu Spotify (raz na sesje, gdy sie uda)."""
         if getattr(self, "_market_checked", False):
             return getattr(self, "_market", None)
+        me = getattr(self._client, "me", None)
+        if not callable(me):
+            return None
         try:
-            profile = self._client.me()
-        except SpotifyException:
+            profile = me()
+        except Exception:
             return None
         if not isinstance(profile, Mapping):
             return None
@@ -523,6 +539,43 @@ class SpotifyService:
         country = str(profile.get("country") or "").strip().upper()
         self._market = country or None
         return self._market
+
+    @staticmethod
+    def _track_unavailable_message(
+        market: Optional[str], restriction_reason: Optional[str]
+    ) -> str:
+        suffix = f" (kraj: {market})" if market else ""
+        if restriction_reason == "market":
+            return f"Utwór nie jest dostępny w Twoim rynku Spotify{suffix}."
+        return (
+            "Spotify oznacza ten utwór jako niedostępny do odtworzenia"
+            f"{suffix}."
+        )
+
+    def _remember_playability(
+        self, items: Sequence[PlaylistItem], market: Optional[str]
+    ) -> None:
+        """Seeduje cache playbacku sygnalem `is_playable` z pobranej playlisty.
+
+        Dzieki temu sprawdzenie dostepnosci odbywa sie juz przy pobieraniu
+        playlisty i nie wymaga pozniejszego `track()` przy pierwszej probie
+        odtworzenia. Dotyczy tylko `spotify:track:<id>`.
+        """
+        cache = getattr(self, "_playability_cache", None)
+        if cache is None:
+            cache = {}
+            self._playability_cache = cache
+        updates: Dict[str, Optional[str]] = {}
+        for item in items:
+            if _track_id_from_uri(item.uri) is None or item.is_playable is None:
+                continue
+            if not item.is_playable:
+                updates[item.uri] = self._track_unavailable_message(
+                    market, item.restriction_reason
+                )
+            elif item.uri not in updates:
+                updates[item.uri] = None
+        cache.update(updates)
 
     def _check_track_playable(self, track_uri: str) -> None:
         """F16: blokuje playback tylko przy wiarygodnym sygnale API.
@@ -564,16 +617,7 @@ class SpotifyService:
         reason_code = ""
         if isinstance(restrictions, Mapping):
             reason_code = str(restrictions.get("reason") or "").strip().lower()
-        if reason_code == "market":
-            message = (
-                "Utwór nie jest dostępny w Twoim rynku Spotify "
-                f"(kraj: {market})."
-            )
-        else:
-            message = (
-                "Spotify oznacza ten utwór jako niedostępny do odtworzenia "
-                f"(kraj: {market})."
-            )
+        message = self._track_unavailable_message(market, reason_code)
         cache[track_uri] = message
         raise PlaybackError(message, "unavailable")
 

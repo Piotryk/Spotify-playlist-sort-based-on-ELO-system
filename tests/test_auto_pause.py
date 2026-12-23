@@ -19,6 +19,7 @@ class _FakeVar:
 class AutoPauseTests(unittest.TestCase):
     def make_app(self, auto_pause_enabled):
         app = object.__new__(SortView)
+        app.language = "pl"
         app._publishing = False
         app._playback_active = True
         app._last_vote_ts = 0.0
@@ -101,6 +102,7 @@ class AutoPauseTests(unittest.TestCase):
     def test_publish_warns_when_marked_local_items_cannot_be_removed(self):
         app = object.__new__(SortView)
         app.root = object()
+        app.language = "pl"
         app._publish_waiting_for_vote = False
         app._set_controls_locked = Mock()
         app._render_pair = Mock()
@@ -124,15 +126,16 @@ class AutoPauseTests(unittest.TestCase):
             readback_sync=sync,
         )
 
-        with patch("ui.sort_view.messagebox.showwarning") as showwarning:
+        with patch("ui.sort_view.showwarning") as showwarning:
             SortView._finish_publish(app, result, error_message=None)
 
         showwarning.assert_called_once()
-        self.assertIn("nadal są oznaczone", showwarning.call_args.args[1])
+        self.assertIn("nadal są oznaczone", showwarning.call_args.args[2])
 
     def test_publish_error_still_warns_about_marked_local_items(self):
         app = object.__new__(SortView)
         app.root = object()
+        app.language = "pl"
         app._publish_local_marked_count = 1
         app._set_controls_locked = Mock()
         app._render_pair = Mock()
@@ -145,15 +148,16 @@ class AutoPauseTests(unittest.TestCase):
             reload=Mock(),
         )
 
-        with patch("ui.sort_view.messagebox.showwarning") as showwarning:
+        with patch("ui.sort_view.showwarning") as showwarning:
             SortView._finish_publish(app, result=None, error_message="API error")
 
         showwarning.assert_called_once()
-        self.assertIn("1 oznaczonych", showwarning.call_args.args[1])
+        self.assertIn("1 oznaczonych", showwarning.call_args.args[2])
 
     def make_reset_app(self, auto_pause_enabled):
         app = object.__new__(SortView)
         app.root = object()
+        app.language = "pl"
         app._publishing = False
         app._playback_active = True
         app.auto_pause_var = _FakeVar(auto_pause_enabled)
@@ -182,7 +186,7 @@ class AutoPauseTests(unittest.TestCase):
 
     def test_unchecked_auto_pause_keeps_playback_running_after_reset(self):
         app = self.make_reset_app(auto_pause_enabled=False)
-        with patch("ui.sort_view.messagebox.askokcancel", return_value=True):
+        with patch("ui.sort_view.ask_ok_cancel", return_value=True):
             SortView._reset_ratings(app)
 
         app.session.restart.assert_called_once()
@@ -190,7 +194,7 @@ class AutoPauseTests(unittest.TestCase):
 
     def test_checked_auto_pause_pauses_playback_after_reset(self):
         app = self.make_reset_app(auto_pause_enabled=True)
-        with patch("ui.sort_view.messagebox.askokcancel", return_value=True):
+        with patch("ui.sort_view.ask_ok_cancel", return_value=True):
             SortView._reset_ratings(app)
 
         app.session.restart.assert_called_once()

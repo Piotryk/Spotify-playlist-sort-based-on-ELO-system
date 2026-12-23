@@ -4,12 +4,32 @@ Czysty przeplyw (bez Tk): pobranie danych z API, synchronizacja lokalnej bazy
 i - tylko gdy playlista nie ma zadnego porownania - nadanie ratingow startowych.
 """
 
-from typing import Callable, Optional, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from defaults import INITIAL_RATING
-from models import PlaylistData
+from models import PlaylistData, PlaylistItem
 from repository import Repository
 from spotify_service import SpotifyService
+
+
+def build_track_availability(items: Sequence[PlaylistItem]) -> Dict[str, bool]:
+    """Mapuje `track_key` na dostepnosc utworu z sygnalu `is_playable`.
+
+    Brak sygnalu oznacza brak wpisu (fail-open). Przy duplikatach przewaza
+    informacja o niedostepnosci. Mapowanie jest ulotne (bez zmian w DB).
+    """
+    availability: Dict[str, bool] = {}
+    for item in items:
+        if item.is_playable is None:
+            continue
+        playable = bool(item.is_playable)
+        if item.track_key in availability:
+            availability[item.track_key] = (
+                availability[item.track_key] and playable
+            )
+        else:
+            availability[item.track_key] = playable
+    return availability
 
 
 def load_playlist(

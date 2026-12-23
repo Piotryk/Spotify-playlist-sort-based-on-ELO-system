@@ -19,6 +19,9 @@ class PlaylistItem:
     duration_ms: int
     is_local: bool
     is_duplicate: bool
+    # Sygnal dostepnosci z playlist_items(market=kraj); nie jest zapisywany w DB.
+    is_playable: Optional[bool] = None
+    restriction_reason: Optional[str] = None
 
 
 @dataclass(frozen=True)

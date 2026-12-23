@@ -1,7 +1,7 @@
 import unittest
 
 from models import PlaylistData, PlaylistItem
-from playlist_loader import load_playlist
+from playlist_loader import build_track_availability, load_playlist
 from repository import Repository
 
 
@@ -165,6 +165,24 @@ class PlaylistLoaderTest(unittest.TestCase):
         self.assertEqual(ratings["B"], b_before)
         self.assertEqual(ratings["NEW"], 1500.0)
         self.assertEqual(self.repo.get_playlist_rating_mode("PL"), "presorted")
+
+
+class TrackAvailabilityMapTest(unittest.TestCase):
+    def test_builds_map_and_omits_unknown_signal(self):
+        from dataclasses import replace
+
+        items = [
+            replace(make_item(0, "A"), is_playable=False, restriction_reason="market"),
+            replace(make_item(1, "B"), is_playable=True),
+            make_item(2, "C"),
+            # Duplikat A z innym sygnalem: niedostepnosc ma pierwszenstwo.
+            replace(make_item(3, "A"), is_playable=True),
+        ]
+
+        self.assertEqual(
+            build_track_availability(items),
+            {"A": False, "B": True},
+        )
 
 
 if __name__ == "__main__":

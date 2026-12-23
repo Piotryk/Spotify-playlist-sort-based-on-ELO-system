@@ -64,6 +64,21 @@ class ChooserFormatTest(unittest.TestCase):
         self.assertTrue(title.endswith("…"))
         self.assertNotIn("\n", title)
 
+    def test_english_track_counts_and_loading_progress(self):
+        self.assertEqual(format_track_count(1, "en"), "1 track")
+        self.assertEqual(format_track_count(2, "en"), "2 tracks")
+        self.assertEqual(format_playlist_meta(PlaylistSummary("PL", "Name", 3, "Owner", None), "en"), "3 tracks • Owner")
+        self.assertEqual(
+            format_playlist_list_progress(2, 5, "en"), "Loaded 2 of 5 playlists"
+        )
+        self.assertEqual(
+            format_playlist_items_progress(3, None, "en"), "Tracks loaded: 3"
+        )
+        self.assertEqual(
+            format_playlist_loading_title("My playlist", language="en"),
+            "Loading playlist My playlist",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@ class RemovalResetTests(unittest.TestCase):
     def make_app(self):
         app = object.__new__(SortView)
         app.root = object()
+        app.language = "pl"
         app._publishing = False
         app._set_reset_status = Mock()
         app._render_pair = Mock()
@@ -51,7 +52,7 @@ class RemovalResetTests(unittest.TestCase):
     def test_confirmed_reset_clears_marks_and_refreshes_pair_and_ranking(self):
         app = self.make_app()
 
-        with patch("ui.sort_view.messagebox.askokcancel", return_value=True):
+        with patch("ui.sort_view.ask_ok_cancel", return_value=True):
             SortView._reset_removal_marks(app)
 
         app.session.repo.reset_removal_marks.assert_called_once_with("PL")
@@ -67,7 +68,7 @@ class RemovalResetTests(unittest.TestCase):
     def test_cancelled_reset_does_not_change_marks(self):
         app = self.make_app()
 
-        with patch("ui.sort_view.messagebox.askokcancel", return_value=False):
+        with patch("ui.sort_view.ask_ok_cancel", return_value=False):
             SortView._reset_removal_marks(app)
 
         app.session.repo.reset_removal_marks.assert_not_called()
@@ -81,7 +82,7 @@ class RemovalResetTests(unittest.TestCase):
         app = self.make_app()
         app._publishing = True
 
-        with patch("ui.sort_view.messagebox.askokcancel") as askokcancel:
+        with patch("ui.sort_view.ask_ok_cancel") as askokcancel:
             SortView._reset_removal_marks(app)
 
         askokcancel.assert_not_called()

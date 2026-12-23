@@ -443,6 +443,41 @@ class SpotifyServicePlaybackTest(unittest.TestCase):
         self.assertEqual(client.track_calls, [])
         self.assertEqual(len(client.start_calls), 1)
 
+    def test_availability_from_playlist_fetch_blocks_without_extra_track_call(self):
+        class FetchClient(FakeClient):
+            def playlist(self, playlist_id):
+                return {"name": "Lista", "snapshot_id": "S", "tracks": {"total": 1}}
+
+            def playlist_items(self, playlist_id, **kwargs):
+                self.items_kwargs = kwargs
+                return {
+                    "items": [
+                        {
+                            "track": {
+                                "id": "T1",
+                                "uri": "spotify:track:T1",
+                                "name": "Unavailable",
+                                "is_playable": False,
+                                "restrictions": {"reason": "market"},
+                            }
+                        }
+                    ],
+                    "next": None,
+                    "total": 1,
+                }
+
+        client = FetchClient()
+        service = make_service(client)
+        service.fetch_playlist("PL1")
+        with self.assertRaises(PlaybackError) as ctx:
+            service.play_track("PL1", "spotify:track:T1", "dev1", 0)
+
+        self.assertEqual(ctx.exception.code, "unavailable")
+        self.assertIn("rynku Spotify", ctx.exception.message)
+        self.assertEqual(client.track_calls, [])
+        self.assertEqual(client.start_calls, [])
+        self.assertEqual(client.items_kwargs["market"], "PL")
+
     def test_pause_playback_passes_device_id(self):
         client = FakeClient()
         make_service(client).pause_playback("dev1")

@@ -2,14 +2,16 @@
 
 import sys
 import tkinter as tk
-from tkinter import messagebox
 
 
-def show_startup_error(message: str) -> None:
+def show_startup_error(message: str, language: str = "en") -> None:
     try:
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror("SpotifySort ELO - błąd startu", message)
+        from ui.copyable_text import showerror
+        from ui.translations import tr
+
+        showerror(root, tr("status.startup_title", language), message, language)
         root.destroy()
     except Exception:
         print(message, file=sys.stderr)
@@ -25,9 +27,15 @@ def main() -> int:
         from spotify_service import SpotifyService
         from ui.app_controller import AppController
     except Exception as exc:
+        from ui.translations import tr
+
         show_startup_error(
-            f"Nie udało się załadować konfiguracji lub modułów:\n"
-            f"{type(exc).__name__}: {exc}"
+            tr(
+                "status.startup_import_error",
+                "en",
+                detail=f"{type(exc).__name__}: {exc}",
+            ),
+            "en",
         )
         return 1
 
@@ -61,14 +69,15 @@ def main() -> int:
             except Exception:
                 pass
             root = None
-        show_startup_error(
-            f"{type(exc).__name__}: {exc}\n\n"
-            "Wskazówki:\n"
-            "• sprawdź wartości w pliku .env,\n"
-            "• sprawdź, czy SCOPE_MASTER zawiera wszystkie uprawnienia z .env.example,\n"
-            "• przy pierwszym uruchomieniu Spotify otworzy przeglądarkę — zaloguj się i zaakceptuj dostęp,\n"
-            "• sprawdź, czy redirect URI w .env jest dodany w Spotify Developer Dashboard."
-        )
+        from ui.translations import get_saved_language, tr
+
+        language = get_saved_language(repo) if repo is not None else "en"
+        message = tr(
+            "status.startup_import_error",
+            language,
+            detail=f"{type(exc).__name__}: {exc}",
+        ) + tr("status.startup_hints", language)
+        show_startup_error(message, language)
         return 1
     finally:
         if repo is not None:

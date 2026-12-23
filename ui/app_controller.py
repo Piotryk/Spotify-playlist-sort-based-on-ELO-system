@@ -17,7 +17,7 @@ from covers import CoverCache
 from elo import EloConfig
 from models import PlaylistSummary
 from playback import PlaybackController
-from playlist_loader import load_playlist
+from playlist_loader import build_track_availability, load_playlist
 from publisher import Publisher
 from repository import Repository
 from sorter import SortSession
@@ -31,15 +31,13 @@ from ui.sort_view import (
     SortView,
 )
 from ui.playlist_chooser import (
-    LIST_LOADING_INITIAL_STATUS,
-    LIST_LOADING_TITLE,
-    PLAYLIST_LOADING_INITIAL_STATUS,
     LoadingScreen,
     PlaylistChooser,
     format_playlist_items_progress,
     format_playlist_list_progress,
     format_playlist_loading_title,
 )
+from ui.translations import get_saved_language, normalize_language, tr
 
 # Minimalny czas widocznosci ekranu ladowania listy (start / odswiezenie /
 # powrot z cache), zeby uzytkownik zdazyl zobaczyc wskaznik i liczbe playlist.
@@ -67,6 +65,7 @@ class AppController:
         self.cover_cache = cover_cache
         self.img_size = int(img_size)
         self.backup_dir = backup_dir
+        self.language = get_saved_language(repo)
 
         self._queue: "queue.Queue" = queue.Queue()
         self._poll_job: Optional[str] = None
@@ -93,13 +92,25 @@ class AppController:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _setup_window(self) -> None:
-        self.root.title("Spotify Sorter ELO — wybór playlisty")
+        self.root.title(tr("app.chooser_title", self.language))
         self.root.configure(bg=BASE_BG)
         width, height = DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)
         y = max(0, (self.root.winfo_screenheight() - height) // 2 - 20)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
+    def _set_language(self, language: str) -> None:
+        language = normalize_language(language)
+        if language == self.language:
+            return
+        self.language = language
+        self.repo.set_setting("ui_language", language)
+        if self._chooser is not None:
+            self._chooser.set_language(language)
+            self.root.title(tr("app.chooser_title", language))
+        if self._sort_app is not None:
+            self._sort_app.set_language(language)
 
     # -- pomocnicze: zaplanowane przejscia ----------------------------------
 
@@ -143,7 +154,7 @@ class AppController:
 
         self._list_token += 1
         list_token = self._list_token
-        self._show_list_loading(LIST_LOADING_INITIAL_STATUS)
+        self._show_list_loading(tr("loading.initial_list", self.language))
         threading.Thread(
             target=self._startup_worker,
             args=(list_token,),
@@ -178,7 +189,7 @@ class AppController:
                     "playlists",
                     list_token,
                     None,
-                    self._format_error(exc, "listy playlist"),
+                    self._format_error(exc, "error.what_playlists"),
                 )
             )
 
@@ -196,7 +207,7 @@ class AppController:
                     "playlists",
                     token,
                     None,
-                    self._format_error(exc, "listy playlist"),
+                    self._format_error(exc, "error.what_playlists"),
                 )
             )
 
@@ -207,7 +218,7 @@ class AppController:
         self._playlists_error = None
         self._list_token += 1
         token = self._list_token
-        self._show_list_loading(LIST_LOADING_INITIAL_STATUS)
+        self._show_list_loading(tr("loading.initial_list", self.language))
         threading.Thread(
             target=self._list_worker, args=(token,), daemon=True
         ).start()
@@ -237,14 +248,22 @@ class AppController:
                     ("playlist_progress", token, loaded, total)
                 ),
             )
-            self._queue.put(("playlist_ready", token, playlist_id, data.name))
+            self._queue.put(
+                (
+                    "playlist_ready",
+                    token,
+                    playlist_id,
+                    data.name,
+                    build_track_availability(data.items),
+                )
+            )
         except Exception as exc:
             self._queue.put(
                 (
                     "playlist_error",
                     token,
                     playlist_id,
-                    self._format_error(exc, "playlisty"),
+                    self._format_error(exc, "error.what_playlist"),
                 )
             )
 
@@ -327,7 +346,12 @@ class AppController:
             elif kind == "playlists":
                 self._handle_playlists(event[1], event[2], event[3])
             elif kind == "playlist_ready":
-                self._handle_playlist_ready(event[1], event[2], event[3])
+                self._handle_playlist_ready(
+                    event[1],
+                    event[2],
+                    event[3],
+                    event[4] if len(event) > 4 else None,
+                )
             elif kind == "playlist_error":
                 self._handle_playlist_error(event[1], event[2], event[3])
         try:
@@ -347,7 +371,9 @@ class AppController:
             return
         self._list_progress_seen = True
         self._loading.set_progress(
-            loaded, total, format_playlist_list_progress(loaded, total)
+            loaded,
+            total,
+            format_playlist_list_progress(loaded, total, self.language),
         )
 
     def _handle_playlist_progress(
@@ -361,7 +387,9 @@ class AppController:
         ):
             return
         self._loading.set_progress(
-            loaded, total, format_playlist_items_progress(loaded, total)
+            loaded,
+            total,
+            format_playlist_items_progress(loaded, total, self.language),
         )
 
     def _handle_playlists(
@@ -386,7 +414,7 @@ class AppController:
                 self._loading.set_progress(
                     count,
                     count,
-                    format_playlist_list_progress(count, count),
+                    format_playlist_list_progress(count, count, self.language),
                 )
             # Budujemy siatke pod nakladka loadingu (loading caly czas widoczny),
             # a potem trzymamy go co najmniej MIN_LIST_LOADING_MS.
@@ -401,9 +429,9 @@ class AppController:
                 self._reveal_chooser()
         else:
             self._show_loading_error(
-                error or "Nie udało się pobrać listy playlist.",
+                error or tr("loading.list_error", self.language),
                 retry=self._refresh_playlists,
-                title="Nie udało się pobrać listy playlist",
+                title=tr("loading.list_error_title", self.language),
             )
 
     def _finish_list_loading(self) -> None:
@@ -417,13 +445,19 @@ class AppController:
         self._reveal_chooser()
 
     def _handle_playlist_ready(
-        self, token: int, playlist_id: str, name: str
+        self,
+        token: int,
+        playlist_id: str,
+        name: str,
+        track_availability: Optional[Dict[str, bool]] = None,
     ) -> None:
         if token != self._playlist_token:
             return
         if self._screen != "loading":
             return
-        self._open_sort_app(playlist_id, name)
+        self._open_sort_app(
+            playlist_id, name, track_availability=track_availability
+        )
 
     def _handle_playlist_error(
         self, token: int, playlist_id: str, message: str
@@ -432,16 +466,16 @@ class AppController:
             return
         if self._playlists is not None:
             back: Optional[Callable[[], None]] = self._return_to_chooser
-            back_text = "Wróć do wyboru playlist"
+            back_text = tr("loading.back", self.language)
         else:
             back = self._refresh_playlists
-            back_text = "Odśwież listę playlist"
+            back_text = tr("loading.refresh_list", self.language)
         self._show_loading_error(
             message,
             retry=self._retry_pending_open,
             back=back,
             back_text=back_text,
-            title="Nie udało się załadować playlisty",
+            title=tr("loading.playlist_error_title", self.language),
         )
 
     # -- ekrany -----------------------------------------------------------------
@@ -473,6 +507,7 @@ class AppController:
             title=title,
             status=status,
             on_cancel=on_cancel,
+            language=self.language,
         )
         # Nakladka na calym oknie: mozna pod nia zbudowac i ulozyc nowy widok,
         # a dopiero potem ja usunac (brak pustego mrugniecia, F12).
@@ -487,7 +522,9 @@ class AppController:
         self._loading_phase = "list"
         self._list_loading_started = time.monotonic()
         self._list_progress_seen = False
-        self._show_loading_screen(LIST_LOADING_TITLE, status, on_cancel=on_cancel)
+        self._show_loading_screen(
+            tr("loading.list_title", self.language), status, on_cancel=on_cancel
+        )
 
     def _show_playlist_loading(
         self,
@@ -498,25 +535,29 @@ class AppController:
         self._loading_phase = "playlist"
         if self._loading is None or self._screen != "loading":
             self._show_loading_screen(
-                format_playlist_loading_title(name),
-                PLAYLIST_LOADING_INITIAL_STATUS,
+                format_playlist_loading_title(name, language=self.language),
+                tr("loading.initial_playlist", self.language),
                 on_cancel=on_cancel,
             )
         if self._loading is None:
             return
         title = format_playlist_loading_title(
-            name, self._loading._title_font.measure
+            name,
+            self._loading._title_font.measure,
+            language=self.language,
         )
         self._loading.set_loading(
-            title, PLAYLIST_LOADING_INITIAL_STATUS, on_cancel=on_cancel
+            title, tr("loading.initial_playlist", self.language), on_cancel=on_cancel
         )
         if total is None:
             self._loading.set_progress(
-                0, None, PLAYLIST_LOADING_INITIAL_STATUS
+                0, None, tr("loading.initial_playlist", self.language)
             )
         else:
             self._loading.set_progress(
-                0, total, format_playlist_items_progress(0, total)
+                0,
+                total,
+                format_playlist_items_progress(0, total, self.language),
             )
 
     def _show_cached_chooser_loading(self) -> None:
@@ -527,7 +568,9 @@ class AppController:
         self._loading_phase = "cached_list"
         total = len(self._playlists or [])
         self._loading.set_progress(
-            total, total, format_playlist_list_progress(total, total)
+            total,
+            total,
+            format_playlist_list_progress(total, total, self.language),
         )
         # Najpierw pozwalamy narysowac ekran ladowania, potem budujemy siatke
         # pod nakladka i zdejmujemy ja po co najmniej CACHED_LIST_LOADING_MS.
@@ -562,9 +605,11 @@ class AppController:
         message: str,
         retry: Optional[Callable[[], None]] = None,
         back: Optional[Callable[[], None]] = None,
-        back_text: str = "Wróć do wyboru playlist",
-        title: str = "Nie udało się załadować",
+        back_text: Optional[str] = None,
+        title: Optional[str] = None,
     ) -> None:
+        back_text = back_text or tr("loading.back", self.language)
+        title = title or tr("loading.error", self.language)
         if self._loading is None or self._screen != "loading":
             self._show_loading_screen(title, "")
         self._loading.show_error(
@@ -585,7 +630,7 @@ class AppController:
             except tk.TclError:
                 pass
             self._chooser = None
-        self.root.title("Spotify Sorter ELO — wybór playlisty")
+        self.root.title(tr("app.chooser_title", self.language))
         chooser = PlaylistChooser(
             self.root,
             playlists=self._playlists or [],
@@ -597,6 +642,8 @@ class AppController:
             notice=notice,
             presorted=self._chooser_presorted,
             on_presorted_change=self._on_presorted_change,
+            language=self.language,
+            on_language_change=self._set_language,
         )
         self._chooser = chooser
         chooser.pack(fill="both", expand=True)
@@ -625,7 +672,12 @@ class AppController:
         self._loading_phase = "none"
         self._screen = "chooser"
 
-    def _open_sort_app(self, playlist_id: str, name: str) -> None:
+    def _open_sort_app(
+        self,
+        playlist_id: str,
+        name: str,
+        track_availability: Optional[Dict[str, bool]] = None,
+    ) -> None:
         loading = self._loading
         try:
             session = SortSession(
@@ -649,6 +701,9 @@ class AppController:
                 backup_dir=self.backup_dir,
                 on_back=self._back_to_chooser,
                 manage_window=False,
+                language=self.language,
+                on_language_change=self._set_language,
+                track_availability=track_availability,
             )
             self._sort_app = sort_app
             if loading is not None:
@@ -670,20 +725,20 @@ class AppController:
                         pass
                 self._screen = "loading"
                 self._show_loading_error(
-                    f"Nie udało się przygotować sortowania playlisty: {exc}",
+                    tr("loading.prepare_sort_error", self.language, detail=exc),
                     retry=self._retry_pending_open,
                     back=self._return_to_chooser,
-                    title="Nie udało się załadować playlisty",
+                    title=tr("loading.playlist_error_title", self.language),
                 )
             else:
                 self._show_loading_screen(
-                    "Nie udało się załadować playlisty", ""
+                    tr("loading.playlist_error_title", self.language), ""
                 )
                 self._show_loading_error(
-                    f"Nie udało się przygotować sortowania playlisty: {exc}",
+                    tr("loading.prepare_sort_error", self.language, detail=exc),
                     retry=self._retry_pending_open,
                     back=self._return_to_chooser,
-                    title="Nie udało się załadować playlisty",
+                    title=tr("loading.playlist_error_title", self.language),
                 )
             return
         self._screen = "sort"
@@ -723,8 +778,12 @@ class AppController:
         except tk.TclError:
             pass
 
-    @staticmethod
-    def _format_error(exc: Exception, what: str) -> str:
+    def _format_error(self, exc: Exception, what_key: str) -> str:
         if isinstance(exc, SpotifyException):
-            return translate_fetch_error(exc)
-        return f"Nie udało się pobrać {what}: {exc}"
+            return translate_fetch_error(exc, language=self.language)
+        return tr(
+            "error.fetch_list",
+            self.language,
+            what=tr(what_key, self.language),
+            detail=exc,
+        )

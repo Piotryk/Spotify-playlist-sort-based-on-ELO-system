@@ -85,7 +85,11 @@ class RankingRenderTest(unittest.TestCase):
         view = object.__new__(SortView)
         view.ranking_canvas = canvas
         view.ranking_header_canvas = Mock()
+        view.language = "pl"
         view._ranking_tracks = []
+        view._ranking_copy_rows = []
+        view._ranking_selection_start = None
+        view._ranking_selection_end = None
         view._ranking_highlights = {}
         view._ranking_photo_items = {}
         view._ranking_font = font

@@ -7,8 +7,8 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
-from tkinter import messagebox, ttk
-from typing import Callable, Dict, List, Optional, Tuple
+from tkinter import ttk
+from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
@@ -17,9 +17,17 @@ from defaults import SEED_MIN_RATING, TITLE_SANITIZE_DASHES, TITLE_SANITIZE_WORD
 from local_files import is_local_file_track
 from matcher import get_matchmaking_method, get_matchmaking_methods
 from playback import PlaybackController, PlaybackError
-from publisher import Publisher, PublishError, PublishResult, describe_sync_changes
+from publisher import Publisher, PublishError, PublishResult
 from seeding import position_offsets
 from sorter import SortSession
+from ui.copyable_text import CopyableText, ask_ok_cancel, showwarning
+from ui.language_toggle import LanguageToggle
+from ui.translations import (
+    matchmaking_label,
+    normalize_language,
+    playback_error_text,
+    tr,
+)
 
 BASE_BG = "#121212"
 PANEL_BG = "#181818"
@@ -99,7 +107,6 @@ POSITION_ARROW_UP = "↑"
 POSITION_ARROW_DOWN = "↓"
 POSITION_ARROW_SAME = "-"
 RANKING_ROW_BG = "#242424"
-RANKING_EMPTY_TEXT = "Brak utworów na playliście."
 # Stały obszar na komunikaty (publikacja/reset): 2 linijki, żeby layout nie skakał.
 NOTICE_LINES = 2
 # Maks. szerokosc statusu odtwarzania w naglowku: zawsze jedna linia.
@@ -129,6 +136,7 @@ def format_reset_success(
     backup_path,
     timestamp: Optional[str] = None,
     rating_mode: str = "default",
+    language: str = "pl",
 ) -> str:
     """Komunikat po udanym resecie: godzina, liczba utworow, tryb startowy i kopia."""
     stamp = time.strftime("%H:%M") if timestamp is None else str(timestamp)
@@ -140,28 +148,34 @@ def format_reset_success(
             floor = float(SEED_MIN_RATING)
             top = max(floor, float(initial_rating) + offsets[0])
             bottom = max(floor, float(initial_rating) + offsets[-1])
-            detail = (
-                f"wg kolejności startowej "
-                f"({format_elo(top)}–{format_elo(bottom)} ELO)"
+            detail = tr(
+                "status.reset.positional",
+                language,
+                top=format_elo(top),
+                bottom=format_elo(bottom),
+                backup=backup,
             )
         else:
-            detail = "wg kolejności startowej"
-        return (
-            f"[{stamp}] Zresetowano ratingi: {count} utworów {detail}. "
-            f"Kopia bazy: {backup}"
-        )
-    return (
-        f"[{stamp}] Zresetowano ratingi: {count} utworów po "
-        f"{format_elo(initial_rating)} ELO. Kopia bazy: {backup}"
+            detail = tr("status.reset.positional_empty", language, backup=backup)
+        return tr(
+            "status.reset.success_prefix", language, stamp=stamp, count=count
+        ) + detail
+    return tr(
+        "status.reset.success_prefix", language, stamp=stamp, count=count
+    ) + tr(
+        "status.reset.initial",
+        language,
+        rating=format_elo(initial_rating),
+        backup=backup,
     )
 
 
-def first_artist(artists) -> str:
+def first_artist(artists, language: str = "pl") -> str:
     """Pierwszy wykonawca z pola 'A, B, C' (tylko prezentacja, baza bez zmian)."""
     text = " ".join(str(artists or "").split())
     if not text:
-        return "Nieznany artysta"
-    return text.split(", ", 1)[0].strip() or "Nieznany artysta"
+        return tr("track.unknown_artist", language)
+    return text.split(", ", 1)[0].strip() or tr("track.unknown_artist", language)
 
 
 _TITLE_PAREN_RE = re.compile(r"\(([^()]*)\)")
@@ -212,9 +226,9 @@ def sanitize_title(title) -> str:
     return text or original
 
 
-def format_ranking_label(track) -> str:
+def format_ranking_label(track, language: str = "pl") -> str:
     """Wiersz rankingu: 'Artysta - Tytuł' z bezpiecznymi fallbackami."""
-    artist = first_artist(track.artists)
+    artist = first_artist(track.artists, language)
     title = sanitize_title(track.name) or "—"
     return f"{artist} - {title}"
 
@@ -223,6 +237,39 @@ def format_ranking_elo(track) -> str:
     """ELO oraz liczba porownan utworu."""
     elo, games = format_ranking_elo_parts(track)
     return f"{elo} {games}"
+
+
+def format_ranking_copy_text(track, language: str = "pl") -> str:
+    """Complete visible ranking row in a tab-separated clipboard format."""
+    return f"{format_ranking_label(track, language)}\t{format_ranking_elo(track)}"
+
+
+def selected_ranking_text(rows: List[dict], start, end) -> str:
+    """Return a dragged text range from the ranking's logical row strings."""
+    if start is None or end is None or start == end:
+        return ""
+    if start > end:
+        start, end = end, start
+    pieces = []
+    for row_index in range(start[0], end[0] + 1):
+        text = rows[row_index]["text"]
+        left = start[1] if row_index == start[0] else 0
+        right = end[1] if row_index == end[0] else len(text)
+        pieces.append(text[left:right])
+    return "\n".join(pieces)
+
+
+def format_sync_changes(sync, language: str = "en") -> str:
+    parts = []
+    if sync.new_keys:
+        parts.append(tr("sync.new", language, count=len(sync.new_keys)))
+    if sync.removed_keys:
+        parts.append(tr("sync.removed", language, count=len(sync.removed_keys)))
+    if sync.reactivated_keys:
+        parts.append(
+            tr("sync.reactivated", language, count=len(sync.reactivated_keys))
+        )
+    return ", ".join(parts)
 
 
 def format_ranking_elo_parts(track) -> Tuple[str, str]:
@@ -380,19 +427,20 @@ class FixedLinesLabel:
         self._font = font
         self._max_lines = max(1, int(max_lines))
         self._width = 0
-        self._shown = tk.StringVar(master=parent, value="")
         height = self._max_lines * int(font.metrics("linespace")) + 4
         # pack_propagate(False): wysokosc jest stala, a szerokosc narzuca rodzic.
         self.frame = tk.Frame(parent, bg=bg, height=height)
         self.frame.pack_propagate(False)
-        self.label = tk.Label(
+        self.label = CopyableText(
             self.frame,
-            textvariable=self._shown,
+            text="",
             font=font,
             fg=fg,
             bg=bg,
-            anchor=anchor,
+            height=self._max_lines,
+            wrap="word",
             justify="left",
+            takefocus=1,
         )
         self.label.pack(fill="both", expand=True)
         self.frame.bind("<Configure>", self._on_configure)
@@ -407,16 +455,16 @@ class FixedLinesLabel:
 
     def _refresh(self) -> None:
         raw = self._source.get()
+        display = raw
         if self._width > 16 and raw:
-            raw = fit_title_lines(
+            display = fit_title_lines(
                 raw,
                 self._width - 8,
                 self._font.measure,
                 max_lines=self._max_lines,
                 ellipsis="…",
             )
-            self.label.configure(wraplength=self._width)
-        self._shown.set(raw)
+        self.label.set_text(display, copy_text=raw)
 
 
 class SortView:
@@ -432,6 +480,9 @@ class SortView:
         backup_dir: Optional[Path] = None,
         on_back: Optional[Callable[[], None]] = None,
         manage_window: bool = True,
+        language: str = "en",
+        on_language_change: Optional[Callable[[str], None]] = None,
+        track_availability: Optional[Mapping[str, bool]] = None,
     ):
         self.root = root
         self.session = session
@@ -441,6 +492,10 @@ class SortView:
         self.publisher = publisher
         self.img_size = int(img_size)
         self.backup_dir = backup_dir
+        self.language = normalize_language(language)
+        self._on_language_change = on_language_change
+        # Ulotna mapa track_key -> is_playable z pobranej playlisty.
+        self.track_availability: Dict[str, bool] = dict(track_availability or {})
         self._on_back_callback = on_back
         self._manage_window = bool(manage_window)
         self._shutdown = False
@@ -451,16 +506,22 @@ class SortView:
             master=self.root, value=self._load_auto_open_preference()
         )
         matchmaking_methods = get_matchmaking_methods()
-        self._matchmaking_label_to_key = {
-            method.label: method.key for method in matchmaking_methods
-        }
         current_matchmaking_method = get_matchmaking_method(
             self.session.matchmaking_method
         )
+        self._matchmaking_key = current_matchmaking_method.key
+        self._matchmaking_label_to_key = {
+            matchmaking_label(method.key, self.language): method.key
+            for method in matchmaking_methods
+        }
         self.matchmaking_var = tk.StringVar(
-            master=self.root, value=current_matchmaking_method.label
+            master=self.root,
+            value=matchmaking_label(current_matchmaking_method.key, self.language),
         )
-        self._matchmaking_labels = [method.label for method in matchmaking_methods]
+        self._matchmaking_labels = [
+            matchmaking_label(method.key, self.language)
+            for method in matchmaking_methods
+        ]
 
         self.cards: Dict[str, dict] = {}
         self._card_images: Dict[str, ImageTk.PhotoImage] = {}
@@ -480,6 +541,11 @@ class SortView:
 
         # Lewy panel rankingu (F6): stan kolorow i mini okladek.
         self._ranking_tracks: List = []
+        self._ranking_copy_rows: List[dict] = []
+        self._ranking_selection_start: Optional[Tuple[int, int]] = None
+        self._ranking_selection_end: Optional[Tuple[int, int]] = None
+        self._playback_status_spec = None
+        self._availability_warning_active = False
         self._ranking_highlights: Dict[str, str] = {}
         self._mini_photos: Dict[str, ImageTk.PhotoImage] = {}
         self._mini_placeholder: Optional[ImageTk.PhotoImage] = None
@@ -526,7 +592,7 @@ class SortView:
     # -- okno i styl -------------------------------------------------------
 
     def _setup_window(self) -> None:
-        self.root.title(f"Spotify Sorter ELO — {self.playlist_name}")
+        self.root.title(tr("app.sort_title", self.language, name=self.playlist_name))
         self.root.configure(bg=BASE_BG)
         if not self._manage_window:
             return
@@ -535,6 +601,57 @@ class SortView:
         y = max(0, (self.root.winfo_screenheight() - height) // 2 - 20)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+
+    def set_language(self, language: str) -> None:
+        language = normalize_language(language)
+        if language == self.language:
+            return
+        self.language = language
+        self.root.title(tr("app.sort_title", language, name=self.playlist_name))
+        self.language_toggle.set_language(language)
+        methods = get_matchmaking_methods()
+        self._matchmaking_label_to_key = {
+            matchmaking_label(method.key, language): method.key for method in methods
+        }
+        self._matchmaking_labels = [
+            matchmaking_label(method.key, language) for method in methods
+        ]
+        self.matchmaking_selector.configure(values=self._matchmaking_labels)
+        self.matchmaking_var.set(matchmaking_label(self._matchmaking_key, language))
+        if hasattr(self, "back_button"):
+            self.back_button.configure(text=tr("sort.back", language))
+            self.auto_open_checkbox.configure(text=tr("sort.auto_open", language))
+        self.matchmaking_label.configure(text=tr("sort.matchmaking", language))
+        self.auto_pause_checkbox.configure(text=tr("sort.auto_pause", language))
+        self.pause_button.configure(text=tr("sort.pause", language))
+        self.draw_button.configure(text=tr("sort.draw", language))
+        self.publish_button.configure(text=tr("sort.publish", language))
+        self.reset_button.configure(text=tr("sort.reset_ratings", language))
+        self.reset_removal_button.configure(text=tr("sort.reset_marks", language))
+        self.ranking_title_label.configure(text=tr("ranking.title", language))
+        for side, card in self.cards.items():
+            key_hint = "←" if side == "left" else "→"
+            card["remove_checkbox"].configure(text=tr("sort.removal", language))
+            card["play0"].configure(
+                text=tr("sort.play_start", language, shortcut=f"Shift+{key_hint}")
+            )
+            card["play1"].configure(
+                text=tr("sort.play_minute", language, shortcut=f"Ctrl+{key_hint}")
+            )
+        self.last_vote_var.set("")
+        self.publish_status_var.set("")
+        self.reset_status_var.set("")
+        self._notice_source = None
+        self._render_pair(self.session.left, self.session.right)
+        self._render_ranking()
+        self._refresh_playback_status_language()
+        self._update_controls()
+
+    def _language_selected(self, language: str) -> None:
+        if self._on_language_change is not None:
+            self._on_language_change(language)
+        else:
+            self.set_language(language)
 
     def _build_styles(self) -> None:
         style = ttk.Style(self.root)
@@ -757,7 +874,7 @@ class SortView:
         remove_var = tk.BooleanVar(value=False)
         remove_checkbox = ttk.Checkbutton(
             inner,
-            text="Zaznacz do usunięcia",
+            text=tr("sort.removal", self.language),
             variable=remove_var,
             style="Removal.TCheckbutton",
         )
@@ -766,29 +883,34 @@ class SortView:
         cover = tk.Label(inner, bg=CARD_BG, bd=0)
         cover.grid(row=1, column=0, pady=(0, 12))
 
-        title = tk.Label(
+        title = CopyableText(
             inner,
             text="",
             font=self._title_font,
             fg=TEXT,
             bg=CARD_BG,
-            wraplength=TITLE_WRAP_PX,
             justify="center",
             height=TITLE_MAX_LINES,
+            width=34,
+            wrap="word",
+            takefocus=1,
         )
-        title.grid(row=2, column=0)
+        title.grid(row=2, column=0, sticky="ew")
 
-        artist = tk.Label(
+        artist = CopyableText(
             inner,
             text="",
             font=FONT_ARTIST,
             fg=MUTED,
             bg=CARD_BG,
-            wraplength=320,
             justify="center",
+            height=2,
+            width=38,
+            wrap="word",
             pady=3,
+            takefocus=1,
         )
-        artist.grid(row=3, column=0)
+        artist.grid(row=3, column=0, sticky="ew")
 
         meta = tk.Label(
             inner,
@@ -804,7 +926,7 @@ class SortView:
         key_hint = "←" if side == "left" else "→"
         button = ttk.Button(
             inner,
-            text="Wybieram",
+            text=tr("sort.vote", self.language),
             style="Vote.TButton",
             command=lambda: self._vote(side),
         )
@@ -815,7 +937,7 @@ class SortView:
 
         play0 = ttk.Button(
             play_row,
-            text=f"▶  Od 0:00 (Shift+{key_hint})",
+            text=tr("sort.play_start", self.language, shortcut=f"Shift+{key_hint}"),
             style="Play.TButton",
             command=lambda: self._play(side, 0),
         )
@@ -823,7 +945,7 @@ class SortView:
 
         play1 = ttk.Button(
             play_row,
-            text=f"▶  Od 1:00 (Ctrl+{key_hint})",
+            text=tr("sort.play_minute", self.language, shortcut=f"Ctrl+{key_hint}"),
             style="Play.TButton",
             command=lambda: self._play(side, 60000),
         )
@@ -851,35 +973,45 @@ class SortView:
 
         header_left = tk.Frame(header, bg=BASE_BG)
         self._header_title_text: Optional[str] = None
-        self.title_label = tk.Label(
+        self.title_label = CopyableText(
             header_left,
             text=self.playlist_name,
             font=FONT_TITLE,
             fg=TEXT,
             bg=BASE_BG,
-            anchor="w",
+            height=1,
+            width=48,
+            wrap="none",
+            justify="left",
+            takefocus=1,
         )
         self.title_label.pack(side="top", anchor="w")
-        tk.Label(
+        CopyableText(
             header_left,
             textvariable=self.header_stats_var,
             font=FONT_SUBTITLE,
             fg=MUTED,
             bg=BASE_BG,
-            anchor="w",
+            height=1,
+            width=90,
+            wrap="none",
+            takefocus=1,
         ).pack(side="top", anchor="w", pady=(2, 0))
         header_left.bind("<Configure>", self._on_header_left_configure)
 
         header_right = tk.Frame(header, bg=BASE_BG)
         header_right.pack(side="right", anchor="ne")
-        self.playback_status_label = tk.Label(
+        self.playback_status_label = CopyableText(
             header_right,
             textvariable=self.playback_status_var,
             font=FONT_SMALL,
             fg=MUTED,
             bg=BASE_BG,
-            anchor="e",
+            height=1,
+            width=58,
+            wrap="none",
             justify="right",
+            takefocus=1,
         )
         self.playback_status_label.pack(side="top", anchor="e")
         pause_controls = tk.Frame(header_right, bg=BASE_BG)
@@ -887,14 +1019,14 @@ class SortView:
         if self._on_back_callback is not None:
             self.back_button = ttk.Button(
                 pause_controls,
-                text="Powrót do wyboru playlist",
+                text=tr("sort.back", self.language),
                 style="Back.TButton",
                 command=self._request_back,
             )
             self.back_button.pack(side="left", padx=(0, 10))
             self.auto_open_checkbox = tk.Checkbutton(
                 pause_controls,
-                text="Otwieraj na tej playliście",
+                text=tr("sort.auto_open", self.language),
                 variable=self.auto_open_var,
                 command=self._save_auto_open_preference,
                 font=FONT_SMALL,
@@ -910,7 +1042,7 @@ class SortView:
             self.auto_open_checkbox.pack(side="left", padx=(0, 10))
         self.matchmaking_label = tk.Label(
             pause_controls,
-            text="Dobór par:",
+            text=tr("sort.matchmaking", self.language),
             font=FONT_SMALL,
             fg=MUTED,
             bg=BASE_BG,
@@ -929,7 +1061,7 @@ class SortView:
         )
         self.auto_pause_checkbox = tk.Checkbutton(
             pause_controls,
-            text="Auto-pauza",
+            text=tr("sort.auto_pause", self.language),
             variable=self.auto_pause_var,
             command=self._save_auto_pause_preference,
             font=FONT_SMALL,
@@ -945,11 +1077,15 @@ class SortView:
         self.auto_pause_checkbox.pack(side="left", padx=(0, 6))
         self.pause_button = ttk.Button(
             pause_controls,
-            text="⏸  Pauza",
+            text=tr("sort.pause", self.language),
             style="Pause.TButton",
             command=self._pause,
         )
         self.pause_button.pack(side="left")
+        self.language_toggle = LanguageToggle(
+            pause_controls, self.language, self._language_selected
+        )
+        self.language_toggle.pack(side="left", padx=(10, 0))
         # Prawa strona pakowana pierwsza, zeby przyciski nigdy nie byly ucinane;
         # lewa strona (z elipsa tytulu) dostaje pozostala szerokosc.
         header_left.pack(side="left", fill="x", expand=True, padx=(0, 16))
@@ -989,7 +1125,7 @@ class SortView:
         tk.Label(versus, text="VS", font=FONT_VS, fg=MUTED, bg=BASE_BG).pack()
         self.draw_button = ttk.Button(
             versus,
-            text="Remis (↓)",
+            text=tr("sort.draw", self.language),
             style="Draw.TButton",
             command=lambda: self._vote("draw"),
         )
@@ -1008,7 +1144,7 @@ class SortView:
         )
         if fitted != self._header_title_text:
             self._header_title_text = fitted
-            self.title_label.configure(text=fitted)
+            self.title_label.set_text(fitted, copy_text=self.playlist_name)
 
     def _build_controls(self, parent: tk.Frame) -> tk.Frame:
         """Kompaktowy panel sterowania (postep, akcje, komunikaty) pod kartami.
@@ -1028,30 +1164,41 @@ class SortView:
 
         progress_row = tk.Frame(controls, bg=PANEL_BG)
         progress_row.pack(fill="x")
-        tk.Label(
+        CopyableText(
             progress_row,
             textvariable=self.progress_text_var,
             font=FONT_SMALL,
             fg=TEXT,
             bg=PANEL_BG,
-            anchor="w",
+            height=1,
+            width=45,
+            wrap="none",
+            takefocus=1,
         ).pack(side="left")
-        tk.Label(
+        CopyableText(
             progress_row,
             textvariable=self.percent_var,
             font=FONT_STATUS,
             fg=ACCENT,
             bg=PANEL_BG,
-            anchor="e",
+            height=1,
+            width=6,
+            wrap="none",
+            justify="right",
+            takefocus=1,
         ).pack(side="right")
-        tk.Label(
+        CopyableText(
             progress_row,
             textvariable=self.stats_text_var,
             font=FONT_SMALL,
             fg=MUTED,
             bg=PANEL_BG,
-            anchor="e",
-        ).pack(side="right", padx=(0, 16))
+            height=1,
+            width=60,
+            wrap="none",
+            justify="right",
+            takefocus=1,
+        ).pack(side="right", padx=(0, 1))
 
         self.progress_bar = ttk.Progressbar(
             controls,
@@ -1066,21 +1213,21 @@ class SortView:
         action_row.pack(fill="x")
         self.publish_button = ttk.Button(
             action_row,
-            text="Aktualizuj na Spotify",
+            text=tr("sort.publish", self.language),
             style="PublishIdle.TButton",
             command=self._publish,
         )
         self.publish_button.pack(side="left")
         self.reset_button = ttk.Button(
             action_row,
-            text="Reset ratingów…",
+            text=tr("sort.reset_ratings", self.language),
             style="Reset.TButton",
             command=self._reset_ratings,
         )
         self.reset_button.pack(side="right", padx=(8, 0))
         self.reset_removal_button = ttk.Button(
             action_row,
-            text="Reset oznaczeń…",
+            text=tr("sort.reset_marks", self.language),
             style="Reset.TButton",
             command=self._reset_removal_marks,
         )
@@ -1151,14 +1298,15 @@ class SortView:
             highlightbackground=CARD_BORDER,
             highlightthickness=1,
         )
-        tk.Label(
+        self.ranking_title_label = tk.Label(
             panel,
-            text="Ranking ELO",
+            text=tr("ranking.title", self.language),
             font=FONT_STATUS,
             fg=TEXT,
             bg=PANEL_BG,
             anchor="w",
-        ).pack(fill="x", padx=12, pady=(10, 6))
+        )
+        self.ranking_title_label.pack(fill="x", padx=12, pady=(10, 6))
 
         list_frame = tk.Frame(panel, bg=PANEL_BG)
         list_frame.pack(fill="both", expand=True, padx=(8, 4), pady=(0, 8))
@@ -1199,6 +1347,10 @@ class SortView:
         canvas.bind("<MouseWheel>", self._on_ranking_mousewheel)
         canvas.bind("<Button-4>", lambda _e: self._scroll_ranking(-3))
         canvas.bind("<Button-5>", lambda _e: self._scroll_ranking(3))
+        canvas.bind("<Button-1>", self._start_ranking_selection)
+        canvas.bind("<B1-Motion>", self._update_ranking_selection)
+        canvas.bind("<Control-c>", self._copy_ranking_selection)
+        canvas.bind("<Control-C>", self._copy_ranking_selection)
         self.ranking_canvas = canvas
         self.ranking_scrollbar = scrollbar
         return panel
@@ -1336,6 +1488,9 @@ class SortView:
 
         rows = self.session.repo.get_ranked_tracks(self.session.playlist_id)
         self._ranking_tracks = rows
+        self._ranking_copy_rows = []
+        self._ranking_selection_start = None
+        self._ranking_selection_end = None
         canvas.delete("all")
         self._ranking_photo_items = {}
 
@@ -1349,7 +1504,7 @@ class SortView:
             canvas.create_text(
                 RANKING_CANVAS_WIDTH // 2,
                 26,
-                text=RANKING_EMPTY_TEXT,
+                text=tr("ranking.empty", self.language),
                 font=self._ranking_font,
                 fill=MUTED,
                 tags=("ranking_empty",),
@@ -1417,7 +1572,7 @@ class SortView:
                     tags=("ranking_arrow", f"key:{track.track_key}"),
                 )
 
-            label = format_ranking_label(track)
+            label = format_ranking_label(track, self.language)
             fitted_label = fit_title_lines(
                 label,
                 text_max_width,
@@ -1468,11 +1623,24 @@ class SortView:
                 self._ranking_highlights.get(track.track_key),
             )
             elo_text, games_text = format_ranking_elo_parts(track)
-            elo_right_x = (
-                RANKING_CANVAS_WIDTH
-                - RANKING_PADDING_X
-                - self._ranking_elo_font.measure(games_text)
-                - self._ranking_elo_font.measure(" ")
+            games_right_x = RANKING_CANVAS_WIDTH - RANKING_PADDING_X
+            games_left_x = games_right_x - self._ranking_elo_font.measure(games_text)
+            elo_right_x = games_left_x - self._ranking_elo_font.measure(" ")
+            elo_left_x = elo_right_x - self._ranking_elo_font.measure(elo_text)
+            label_right_x = text_x + self._ranking_font.measure(fitted_label)
+            self._ranking_copy_rows.append(
+                {
+                    "text": f"{fitted_label}\t{elo_text} {games_text}",
+                    "label": fitted_label,
+                    "elo": elo_text,
+                    "games": games_text,
+                    "label_x": text_x,
+                    "label_right_x": label_right_x,
+                    "elo_left_x": elo_left_x,
+                    "elo_right_x": elo_right_x,
+                    "games_left_x": games_left_x,
+                    "games_right_x": games_right_x,
+                }
             )
             canvas.create_text(
                 RANKING_CANVAS_WIDTH - RANKING_PADDING_X,
@@ -1503,6 +1671,99 @@ class SortView:
         else:
             canvas.yview_moveto(0.0)
 
+    def _ranking_text_offset(self, text: str, x: float, start_x: float) -> int:
+        local_x = max(0.0, x - start_x)
+        for index in range(1, len(text) + 1):
+            midpoint = self._ranking_font.measure(text[:index])
+            if local_x < midpoint:
+                return index - 1
+        return len(text)
+
+    def _ranking_selection_point(self, event):
+        if not self._ranking_copy_rows:
+            return None
+        canvas = self.ranking_canvas
+        y = canvas.canvasy(event.y)
+        row_index = int(y // RANKING_ROW_HEIGHT)
+        if row_index < 0 or row_index >= len(self._ranking_copy_rows):
+            return None
+        x = canvas.canvasx(event.x)
+        row = self._ranking_copy_rows[row_index]
+        label = row["label"]
+        elo = row["elo"]
+        games = row["games"]
+        if x <= row["label_right_x"]:
+            offset = self._ranking_text_offset(label, x, row["label_x"])
+        elif x < row["elo_left_x"]:
+            offset = len(label) + 1
+        elif x <= row["elo_right_x"]:
+            offset = len(label) + 1 + self._ranking_text_offset(
+                elo, x, row["elo_left_x"]
+            )
+        elif x < row["games_left_x"]:
+            offset = len(label) + len(elo) + 2
+        elif x <= row["games_right_x"]:
+            offset = (
+                len(label)
+                + len(elo)
+                + 2
+                + self._ranking_text_offset(games, x, row["games_left_x"])
+            )
+        else:
+            offset = len(row["text"])
+        return row_index, max(0, min(len(row["text"]), offset))
+
+    def _start_ranking_selection(self, event):
+        point = self._ranking_selection_point(event)
+        self._ranking_selection_start = point
+        self._ranking_selection_end = point
+        self.ranking_canvas.focus_set()
+        self._draw_ranking_selection()
+        return "break"
+
+    def _update_ranking_selection(self, event):
+        point = self._ranking_selection_point(event)
+        if point is not None and self._ranking_selection_start is not None:
+            self._ranking_selection_end = point
+            self._draw_ranking_selection()
+        return "break"
+
+    def _draw_ranking_selection(self) -> None:
+        canvas = self.ranking_canvas
+        canvas.delete("ranking_selection")
+        start = self._ranking_selection_start
+        end = self._ranking_selection_end
+        if start is None or end is None or start == end:
+            return
+        low, high = sorted((start[0], end[0]))
+        for row_index in range(low, high + 1):
+            y = row_index * RANKING_ROW_HEIGHT
+            rectangle = canvas.create_rectangle(
+                RANKING_TEXT_X - 3,
+                y + 1,
+                RANKING_CANVAS_WIDTH - 2,
+                y + RANKING_ROW_HEIGHT - 1,
+                fill="#365d44",
+                stipple="gray50",
+                outline="",
+                tags=("ranking_selection",),
+            )
+            try:
+                canvas.tag_lower(rectangle, "ranking_label")
+            except tk.TclError:
+                pass
+
+    def _copy_ranking_selection(self, _event=None):
+        text = selected_ranking_text(
+            self._ranking_copy_rows,
+            self._ranking_selection_start,
+            self._ranking_selection_end,
+        )
+        if text:
+            self.ranking_canvas.clipboard_clear()
+            self.ranking_canvas.clipboard_append(text)
+        return "break"
+
     def _render_ranking_headers(self, presorted: bool) -> None:
         canvas = self.ranking_header_canvas
         canvas.delete("all")
@@ -1512,7 +1773,7 @@ class SortView:
             RANKING_POSITION_RIGHT_X,
             center_y,
             anchor="e",
-            text="Nr",
+            text=tr("ranking.position", self.language),
             font=self._small_font,
             fill=MUTED,
             tags=("ranking_header", "ranking_position_header"),
@@ -1521,7 +1782,7 @@ class SortView:
             text_x,
             center_y,
             anchor="w",
-            text="Utwór",
+            text=tr("ranking.track", self.language),
             font=self._small_font,
             fill=MUTED,
             tags=("ranking_header", "ranking_track_header"),
@@ -1530,7 +1791,7 @@ class SortView:
             RANKING_CANVAS_WIDTH - RANKING_PADDING_X,
             center_y,
             anchor="e",
-            text="ELO (gry)",
+            text=tr("ranking.elo_games", self.language),
             font=self._small_font,
             fill=MUTED,
             tags=("ranking_header", "ranking_elo_header"),
@@ -1644,11 +1905,17 @@ class SortView:
 
         self._displayed_key[side] = track.track_key
         if track.is_local:
-            self._set_image(side, self._placeholder_photo("PLIK LOKALNY"))
+            self._set_image(
+                side,
+                self._placeholder_photo(tr("cover.local", self.language)),
+            )
             return
         url = track.image_url
         if not url:
-            self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+            self._set_image(
+                side,
+                self._placeholder_photo(tr("cover.missing", self.language)),
+            )
             return
 
         cached = self.cover_cache.get_cached(url)
@@ -1658,7 +1925,10 @@ class SortView:
                 self._set_image(side, photo)
                 return
 
-        self._set_image(side, self._placeholder_photo("ŁADOWANIE..."))
+        self._set_image(
+            side,
+            self._placeholder_photo(tr("cover.loading", self.language)),
+        )
         worker = threading.Thread(
             target=self._cover_worker,
             args=(side, generation, track.track_key, url),
@@ -1695,11 +1965,17 @@ class SortView:
             if track_key != self._displayed_key.get(side):
                 continue
             if path_str is None:
-                self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+                self._set_image(
+                    side,
+                    self._placeholder_photo(tr("cover.missing", self.language)),
+                )
                 continue
             photo = self._photo_from_path(path_str)
             if photo is None:
-                self._set_image(side, self._placeholder_photo("BRAK OKŁADKI"))
+                self._set_image(
+                    side,
+                    self._placeholder_photo(tr("cover.missing", self.language)),
+                )
             else:
                 self._set_image(side, photo)
 
@@ -1724,34 +2000,130 @@ class SortView:
             ellipsis="…",
         )
 
-    def _set_playback_status(self, text: str, color: str = MUTED) -> None:
+    def _set_playback_status(
+        self,
+        text: str,
+        color: str = MUTED,
+        spec=None,
+        auto_warning: bool = False,
+    ) -> None:
         # Status jest zawsze jedna linia, wiec naglowek (i reszta layoutu) nie skacze.
-        self.playback_status_var.set(self._fit_one_line(text, PLAYBACK_STATUS_MAX_PX))
+        fitted = self._fit_one_line(text, PLAYBACK_STATUS_MAX_PX)
+        self.playback_status_var.set(fitted)
+        if spec is not None:
+            self._playback_status_spec = (spec, color)
+        self._availability_warning_active = bool(auto_warning)
+        self.playback_status_label.set_text(fitted, copy_text=text)
         self.playback_status_label.configure(fg=color)
+
+    def _refresh_playback_status_language(self) -> None:
+        if not self._playback_status_spec:
+            return
+        auto_warning = getattr(self, "_availability_warning_active", False)
+        spec, color = self._playback_status_spec
+        if spec[0] == "playing":
+            text = self._format_playback_playing(spec[1], spec[2])
+        elif spec[0] == "translation":
+            text = tr(spec[1], self.language, **spec[2])
+        else:
+            text = f"⚠ {playback_error_text(spec[1], spec[2], self.language)}"
+        self._set_playback_status(text, color, auto_warning=auto_warning)
+
+    def _format_playback_playing(self, name: str, position: str) -> str:
+        template = tr(
+            "playback.playing",
+            self.language,
+            name="{name}",
+            position="{position}",
+        )
+        prefix, suffix = template.split("{name}", 1)
+        suffix = suffix.replace("{position}", position)
+        name_budget = (
+            PLAYBACK_STATUS_MAX_PX
+            - self._small_font.measure(prefix)
+            - self._small_font.measure(suffix)
+            - 8
+        )
+        short_name = self._fit_one_line(name, name_budget) if name_budget > 0 else name
+        return f"{prefix}{short_name}{suffix}"
+
+    def _is_track_unavailable(self, track) -> bool:
+        """True, gdy utwór `spotify:track:` ma wczesniej wykryte `is_playable=False`."""
+        if track is None:
+            return False
+        uri = str(getattr(track, "uri", None) or "")
+        if not uri.startswith("spotify:track:"):
+            return False
+        availability = getattr(self, "track_availability", None) or {}
+        for key in (
+            getattr(track, "track_key", None),
+            getattr(track, "track_id", None),
+            uri,
+        ):
+            if key is not None and key in availability:
+                return availability[key] is False
+        return False
+
+    def _show_unavailable_warning(self, auto_warning: bool = False) -> None:
+        self._set_playback_status(
+            f"⚠ {playback_error_text('unavailable', '', self.language)}",
+            WARN,
+            ("error", "unavailable", ""),
+            auto_warning=auto_warning,
+        )
+
+    def _refresh_availability_status(self) -> None:
+        tracks = (self.session.left, self.session.right)
+        unavailable = any(self._is_track_unavailable(track) for track in tracks)
+        if unavailable:
+            status = getattr(self, "_playback_status_spec", None)
+            playing = bool(status and status[0][0] == "playing")
+            busy = getattr(self, "_playback_pending", 0) > 0
+            if not busy and (
+                not playing or getattr(self, "_availability_warning_active", False)
+            ):
+                self._show_unavailable_warning(auto_warning=True)
+            return
+        if getattr(self, "_availability_warning_active", False):
+            self._set_playback_status("", MUTED)
+            self._playback_status_spec = None
 
     def _play(self, side: str, position_ms: int) -> None:
         if self._publishing:
             return
         if self.playback is None:
-            self._set_playback_status("Odtwarzanie jest niedostępne.", WARN)
+            self._set_playback_status(
+                tr("playback.unavailable", self.language),
+                WARN,
+                ("translation", "playback.unavailable", {}),
+            )
             return
         if self._playback_pending > 0:
             return
         track = self.session.left if side == "left" else self.session.right
         if track is None:
             return
+        if self._is_track_unavailable(track):
+            self._show_unavailable_warning(auto_warning=True)
+            return
         if position_ms >= 60000 and 0 < track.duration_ms < 75000:
             return
         if track.is_local or not track.uri:
             self._set_playback_status(
-                "Pliki lokalne nie mogą być odtwarzane przez Spotify.", WARN
+                tr("playback.local", self.language),
+                WARN,
+                ("translation", "playback.local", {}),
             )
             return
 
         self._playback_pending += 1
         # Optymistycznie: jesli play sie uda, auto-pauza po glosie zadziala.
         self._playback_active = True
-        self._set_playback_status("Łączenie ze Spotify…", MUTED)
+        self._set_playback_status(
+            tr("playback.connecting", self.language),
+            MUTED,
+            ("translation", "playback.connecting", {}),
+        )
         worker = threading.Thread(
             target=self._play_worker,
             args=(track.name, track.uri, int(position_ms)),
@@ -1780,7 +2152,7 @@ class SortView:
     def _request_back(self) -> None:
         if self._publishing:
             self._set_publish_status(
-                "Publikowanie w toku — poczekaj na zakończenie, zanim wrócisz do wyboru playlist.",
+                tr("sort.busy_back", self.language),
                 WARN,
             )
             return
@@ -1820,11 +2192,9 @@ class SortView:
             self.playback.play(uri, position_ms=position_ms)
             self._playback_queue.put(("playing", name, position_ms))
         except PlaybackError as exc:
-            self._playback_queue.put(("play_error", exc.message))
+            self._playback_queue.put(("play_error", exc.code, exc.message))
         except Exception as exc:
-            self._playback_queue.put(
-                ("play_error", f"Nie udało się odtworzyć utworu: {exc}")
-            )
+            self._playback_queue.put(("play_error", "unknown", str(exc)))
 
     def _pause(self) -> None:
         if self._publishing:
@@ -1839,7 +2209,11 @@ class SortView:
         self._playback_pending += 1
         self._playback_active = False
         if not silent:
-            self._set_playback_status("Zatrzymywanie…", MUTED)
+            self._set_playback_status(
+                tr("playback.stopping", self.language),
+                MUTED,
+                ("translation", "playback.stopping", {}),
+            )
         worker = threading.Thread(
             target=self._pause_worker, args=(silent,), daemon=True
         )
@@ -1851,13 +2225,18 @@ class SortView:
             self._playback_queue.put(("auto_paused" if silent else "paused",))
         except PlaybackError as exc:
             self._playback_queue.put(
-                ("auto_pause_error" if silent else "pause_error", exc.message)
+                (
+                    "auto_pause_error" if silent else "pause_error",
+                    exc.code,
+                    exc.message,
+                )
             )
         except Exception as exc:
             self._playback_queue.put(
                 (
                     "auto_pause_error" if silent else "pause_error",
-                    f"Nie udało się zatrzymać odtwarzania: {exc}",
+                    "unknown",
+                    str(exc),
                 )
             )
 
@@ -1874,31 +2253,37 @@ class SortView:
                 self._playback_active = True
                 total_seconds = max(0, int(position_ms)) // 1000
                 position = f"{total_seconds // 60}:{total_seconds % 60:02d}"
-                prefix, suffix = "▶ Gra: ", f" (od {position})"
-                # Skracamy sam tytul (nie koniec komunikatu), zeby "(od m:ss)"
-                # zawsze zostalo widoczne; zapas na kerning przy laczeniu tekstow.
-                measure = self._small_font.measure
-                name_budget = (
-                    PLAYBACK_STATUS_MAX_PX
-                    - measure(prefix)
-                    - measure(suffix)
-                    - 8
+                text = self._format_playback_playing(name, position)
+                self._set_playback_status(
+                    text, ACCENT, ("playing", name, position)
                 )
-                short_name = (
-                    self._fit_one_line(name, name_budget) if name_budget > 0 else name
-                )
-                self._set_playback_status(f"{prefix}{short_name}{suffix}", ACCENT)
             elif kind == "play_error":
                 self._playback_active = False
-                self._set_playback_status(f"⚠ {event[1]}", WARN)
+                self._set_playback_status(
+                    f"⚠ {playback_error_text(event[1], event[2], self.language)}",
+                    WARN,
+                    ("error", event[1], event[2]),
+                )
             elif kind == "paused":
                 self._playback_active = False
-                self._set_playback_status("⏸ Zatrzymano", MUTED)
+                self._set_playback_status(
+                    tr("playback.paused", self.language),
+                    MUTED,
+                    ("translation", "playback.paused", {}),
+                )
             elif kind == "auto_paused":
                 self._playback_active = False
-                self._set_playback_status("⏸ Zatrzymano po wyborze", MUTED)
+                self._set_playback_status(
+                    tr("playback.auto_paused", self.language),
+                    MUTED,
+                    ("translation", "playback.auto_paused", {}),
+                )
             elif kind == "pause_error":
-                self._set_playback_status(f"⚠ {event[1]}", WARN)
+                self._set_playback_status(
+                    f"⚠ {playback_error_text(event[1], event[2], self.language)}",
+                    WARN,
+                    ("error", event[1], event[2]),
+                )
             elif kind == "auto_pause_error":
                 # Auto-pauza nie moze blokowac ani zasmiecac przeplywu glosowania.
                 pass
@@ -1940,25 +2325,24 @@ class SortView:
             == "presorted"
         )
         reset_rule = (
-            "• Wszystkie aktywne utwory dostaną ratingi wg kolejności startowej "
-            "playlisty (seed pozycyjny F9) i 0 gier.\n"
+            tr("dialog.reset_presorted", self.language)
             if presorted
-            else (
-                "• Wszystkie aktywne utwory dostaną "
-                f"{format_elo(self.session.elo_config.initial_rating)} ELO i 0 gier.\n"
+            else tr(
+                "dialog.reset_default",
+                self.language,
+                rating=format_elo(self.session.elo_config.initial_rating),
             )
         )
-        confirmed = messagebox.askokcancel(
-            "Reset ratingów",
-            "Zresetować wszystkie ratingi i historię porównań tej playlisty?\n\n"
-            f"{reset_rule}"
-            "• Historia porównań zostanie usunięta (nie da się jej cofnąć).\n"
-            "• Przed resetem automatycznie powstanie kopia bazy w data/backups/.\n"
-            "• Kolejność playlisty na Spotify pozostanie bez zmian.\n\n"
-            "Kontynuować?",
-            icon="warning",
-            default=messagebox.CANCEL,
-            parent=self.root,
+        confirmed = ask_ok_cancel(
+            self.root,
+            tr("dialog.reset_ratings_title", self.language),
+            tr("dialog.reset_ratings_question", self.language)
+            + reset_rule
+            + tr("dialog.reset_history", self.language)
+            + tr("dialog.reset_backup", self.language)
+            + tr("dialog.reset_playlist", self.language)
+            + tr("dialog.continue", self.language),
+            self.language,
         )
         if not confirmed:
             return
@@ -1966,7 +2350,7 @@ class SortView:
             result = self.session.restart(backup_dir=self.backup_dir)
         except Exception as exc:
             self._set_reset_status(
-                f"⚠ Nie udało się zresetować ratingów: {exc}", WARN
+                tr("status.reset_error", self.language, detail=exc), WARN
             )
             return
 
@@ -1985,6 +2369,7 @@ class SortView:
                 self.session.elo_config.initial_rating,
                 result.backup_path,
                 rating_mode=result.rating_mode,
+                language=self.language,
             ),
             ACCENT,
         )
@@ -1992,15 +2377,11 @@ class SortView:
     def _reset_removal_marks(self) -> None:
         if self._publishing:
             return
-        confirmed = messagebox.askokcancel(
-            "Reset oznaczeń",
-            "Wyczyścić wszystkie oznaczenia do usunięcia tej playlisty?\n\n"
-            "• Ratingi i historia porównań pozostaną bez zmian.\n"
-            "• Zmianę można cofnąć, ponownie oznaczając utwory.\n\n"
-            "Kontynuować?",
-            icon="warning",
-            default=messagebox.CANCEL,
-            parent=self.root,
+        confirmed = ask_ok_cancel(
+            self.root,
+            tr("dialog.reset_marks_title", self.language),
+            tr("dialog.reset_marks_question", self.language),
+            self.language,
         )
         if not confirmed:
             return
@@ -2010,7 +2391,7 @@ class SortView:
             )
         except Exception as exc:
             self._set_reset_status(
-                f"⚠ Nie udało się zresetować oznaczeń: {exc}", WARN
+                tr("status.reset_marks_error", self.language, detail=exc), WARN
             )
             return
 
@@ -2018,7 +2399,11 @@ class SortView:
         self._render_pair(self.session.left, self.session.right)
         self._render_ranking()
         self._set_reset_status(
-            f"Wyczyszczono oznaczenia do usunięcia: {cleared_count} utworów.",
+            tr(
+                "status.reset_marks_success",
+                self.language,
+                count=cleared_count,
+            ),
             ACCENT,
         )
 
@@ -2037,7 +2422,7 @@ class SortView:
         self.publish_button.configure(
             state=state,
             style=style,
-            text="Aktualizuj na Spotify",
+            text=tr("sort.publish", self.language),
         )
 
     def _set_controls_locked(self, locked: bool) -> None:
@@ -2057,6 +2442,7 @@ class SortView:
                 and track is not None
                 and not track.is_local
                 and bool(track.uri)
+                and not self._is_track_unavailable(track)
             )
             card["play0"].configure(state="normal" if playable else "disabled")
             can_seek_1m = (
@@ -2066,6 +2452,7 @@ class SortView:
             )
             card["play1"].configure(state="normal" if can_seek_1m else "disabled")
         self.pause_button.configure(state="disabled" if locked else "normal")
+        self.language_toggle.set_enabled(not locked)
         self.reset_button.configure(state="disabled" if locked else "normal")
         self.reset_removal_button.configure(
             state="disabled" if locked else "normal"
@@ -2088,7 +2475,7 @@ class SortView:
             return
         if self.session.progress.active_count == 0:
             self._set_publish_status(
-                "Playlista jest pusta — nie ma czego sortować.", WARN
+                tr("status.publish_empty", self.language), WARN
             )
             return
 
@@ -2102,8 +2489,8 @@ class SortView:
         if self._playback_active:
             self._request_pause(silent=True)
         self._set_controls_locked(True)
-        self._set_publish_status("Publikowanie: łączenie ze Spotify…", MUTED)
-        self.publish_button.configure(text="Publikowanie…")
+        self._set_publish_status(tr("status.publish_start", self.language), MUTED)
+        self.publish_button.configure(text=tr("status.publish_button", self.language))
         worker = threading.Thread(target=self._publish_worker, daemon=True)
         worker.start()
 
@@ -2115,11 +2502,9 @@ class SortView:
             result = self.publisher.publish(progress_callback=on_progress)
             self._publish_queue.put(("done", result))
         except PublishError as exc:
-            self._publish_queue.put(("error", exc.message))
+            self._publish_queue.put(("error", exc.code, exc.message))
         except Exception as exc:
-            self._publish_queue.put(
-                ("error", f"Nie udało się opublikować kolejności: {exc}")
-            )
+            self._publish_queue.put(("error", "unknown", str(exc)))
 
     def _drain_publish_results(self) -> None:
         while True:
@@ -2132,25 +2517,43 @@ class SortView:
                 _, done, total = event
                 if total > 0:
                     self._set_publish_status(
-                        f"Publikowanie: przesunięto {done}/{total} pozycji…", MUTED
+                        tr(
+                            "status.publish_progress",
+                            self.language,
+                            done=done,
+                            total=total,
+                        ),
+                        MUTED,
                     )
                     self.publish_button.configure(
-                        text=f"Publikowanie… {done}/{total}"
+                        text=tr(
+                            "status.publish_button_progress",
+                            self.language,
+                            done=done,
+                            total=total,
+                        )
                     )
                 else:
                     self._set_publish_status(
-                        "Publikowanie: kolejność już aktualna — weryfikuję…", MUTED
+                        tr("status.publish_verify", self.language), MUTED
                     )
-                    self.publish_button.configure(text="Publikowanie…")
+                    self.publish_button.configure(
+                        text=tr("status.publish_button", self.language)
+                    )
             elif kind == "done":
                 self._finish_publish(result=event[1], error_message=None)
             elif kind == "error":
-                self._finish_publish(result=None, error_message=event[1])
+                self._finish_publish(
+                    result=None,
+                    error_message=event[2],
+                    error_code=event[1],
+                )
 
     def _finish_publish(
         self,
         result: Optional[PublishResult],
         error_message: Optional[str],
+        error_code: str = "error",
     ) -> None:
         if error_message is None:
             # Po udanej publikacji przycisk zostaje zablokowany do nastepnego glosu.
@@ -2162,7 +2565,14 @@ class SortView:
         self._update_controls()
 
         if error_message is not None:
-            self._set_publish_status(f"Błąd publikacji: {error_message}", WARN)
+            detail = (
+                tr("publish.error.empty", self.language)
+                if error_code == "empty"
+                else tr("publish.error.unknown", self.language, detail=error_message)
+            )
+            self._set_publish_status(
+                tr("status.publish_error", self.language, detail=detail), WARN
+            )
             local_marked_count = getattr(self, "_publish_local_marked_count", 0)
             if local_marked_count:
                 self._show_unremovable_warning(local_marked_count)
@@ -2171,33 +2581,41 @@ class SortView:
         if result is None:
             return
         if result.verified:
-            summary = (
-                f"Zaktualizowano kolejność: {result.total_items} pozycji, "
-                f"{result.operations} przesunięć"
+            summary = tr(
+                "status.publish_success",
+                self.language,
+                items=result.total_items,
+                moves=result.operations,
             )
             if result.removed_count:
-                summary += (
-                    f", usunięto {result.removed_count} oznaczonych wystąpień"
+                summary += tr(
+                    "status.publish_removed",
+                    self.language,
+                    count=result.removed_count,
                 )
-            summary += "."
             notes = []
-            changes = describe_sync_changes(result.sync)
+            changes = format_sync_changes(result.sync, self.language)
             if changes:
                 notes.append(
-                    f"przed publikacją wykryto zmiany playlisty ({changes}) — "
-                    "nowe utwory dostały "
-                    f"{format_elo(self.session.elo_config.initial_rating)} ELO, "
-                    "a kolejność przeliczono"
+                    tr(
+                        "status.publish_detected_before",
+                        self.language,
+                        changes=changes,
+                        rating=format_elo(self.session.elo_config.initial_rating),
+                    )
                 )
-            during = describe_sync_changes(result.readback_sync)
+            during = format_sync_changes(result.readback_sync, self.language)
             if during:
                 notes.append(
-                    f"w trakcie publikacji playlista zmieniła się na Spotify ({during}) — "
-                    "lokalny stan zsynchronizowano z odczytanym"
+                    tr(
+                        "status.publish_detected_during",
+                        self.language,
+                        changes=during,
+                    )
                 )
             text = f"✓ {summary}"
             if notes:
-                text += " " + " • ".join(notes) + "."
+                text += ". " + " • ".join(notes) + "."
             self._set_publish_status(text, ACCENT)
         else:
             if result.first_mismatch_index is not None:
@@ -2206,19 +2624,22 @@ class SortView:
                     f"„{result.expected_title}”" if result.expected_title else "—"
                 )
                 actual = f"„{result.actual_title}”" if result.actual_title else "—"
-                where = (
-                    f"pierwsza różnica na pozycji {index + 1}: "
-                    f"oczekiwano {expected}, jest {actual}"
+                where = tr(
+                    "status.publish_mismatch_position",
+                    self.language,
+                    index=index + 1,
+                    expected=expected,
+                    actual=actual,
                 )
             else:
-                where = "liczba pozycji różni się od oczekiwanej"
-            summary = (
-                f"Kolejność na Spotify nie zgadza się z oczekiwaną ({where}). "
-                "Playlista mogła zostać zmieniona w trakcie publikacji. "
-                "Lokalny stan zsynchronizowano z odczytem — spróbuj ponownie."
+                where = tr("status.publish_mismatch_count", self.language)
+            summary = tr("status.publish_mismatch", self.language, where=where)
+            during = format_sync_changes(result.readback_sync, self.language)
+            extra = (
+                tr("status.publish_extra_changes", self.language, changes=during)
+                if during
+                else ""
             )
-            during = describe_sync_changes(result.readback_sync)
-            extra = f" Wykryte zmiany playlisty: {during}." if during else ""
             self._set_publish_status(f"⚠ {summary}{extra}", WARN)
         unremovable_count = max(
             result.unremovable_count,
@@ -2229,11 +2650,11 @@ class SortView:
             self._show_unremovable_warning(unremovable_count)
 
     def _show_unremovable_warning(self, count: int) -> None:
-        messagebox.showwarning(
-            "Niektórych pozycji nie usunięto",
-            f"{count} oznaczonych plików lokalnych lub pozycji bez Spotify track ID "
-            "nie można usunąć ze Spotify. Pozostały na playliście i nadal są oznaczone.",
-            parent=self.root,
+        showwarning(
+            self.root,
+            tr("dialog.unremovable_title", self.language),
+            tr("dialog.unremovable", self.language, count=count),
+            self.language,
         )
 
     # -- renderowanie i glosy ---------------------------------------------
@@ -2250,6 +2671,7 @@ class SortView:
     def _render_pair(self, left, right) -> None:
         self._render_card("left", left)
         self._render_card("right", right)
+        self._refresh_availability_status()
 
     def _render_card(self, side: str, track) -> None:
         card = self.cards[side]
@@ -2257,13 +2679,14 @@ class SortView:
         key_hint = "←" if side == "left" else "→"
 
         if track is None:
-            card["title"].configure(text="—")
-            card["artist"].configure(text="")
-            card["meta"].configure(text="")
+            card["title"].set_text("—")
+            card["artist"].set_text("")
+            card["meta"].configure(text="", fg=MUTED)
             card["remove_var"].set(False)
             card["remove_checkbox"].configure(state="disabled")
             card["button"].configure(
-                text=f"{arrow}  Wybieram ({key_hint})", state="disabled"
+                text=f"{arrow}  {tr('sort.vote', self.language)} ({key_hint})",
+                state="disabled",
             )
             card["play0"].configure(state="disabled")
             card["play1"].configure(state="disabled")
@@ -2272,19 +2695,37 @@ class SortView:
 
         card["remove_var"].set(bool(track.marked_for_removal))
         card["remove_checkbox"].configure(state="normal")
-        card["title"].configure(text=self._fit_title(sanitize_title(track.name)))
-        card["artist"].configure(text=first_artist(track.artists))
-        meta = format_duration(track.duration_ms)
-        if track.is_local:
-            meta = "PLIK LOKALNY" + (f" • {meta}" if track.duration_ms else "")
-        card["meta"].configure(text=meta)
+        title = sanitize_title(track.name)
+        card["title"].set_text(self._fit_title(title), copy_text=title)
+        artist = first_artist(track.artists, self.language)
+        card["artist"].set_text(artist, copy_text=artist)
+        unavailable = self._is_track_unavailable(track)
+        if unavailable:
+            meta = playback_error_text("unavailable", "", self.language)
+            meta_color = WARN
+        else:
+            meta = format_duration(track.duration_ms)
+            if track.is_local:
+                local_label = tr("cover.local", self.language)
+                meta = local_label + (f" • {meta}" if track.duration_ms else "")
+            meta_color = MUTED
+        card["meta"].configure(text=meta, fg=meta_color)
         card["button"].configure(
-            text=f"{arrow}  Wybieram ({key_hint})", state="normal"
+            text=f"{arrow}  {tr('sort.vote', self.language)} ({key_hint})",
+            state="normal",
+        )
+        card["remove_checkbox"].configure(text=tr("sort.removal", self.language))
+        card["play0"].configure(
+            text=tr("sort.play_start", self.language, shortcut=f"Shift+{key_hint}")
+        )
+        card["play1"].configure(
+            text=tr("sort.play_minute", self.language, shortcut=f"Ctrl+{key_hint}")
         )
         playable = (
             self.playback is not None
             and not track.is_local
             and bool(track.uri)
+            and not unavailable
         )
         card["play0"].configure(state="normal" if playable else "disabled")
         can_seek_1m = track.duration_ms <= 0 or track.duration_ms >= 75000
@@ -2295,16 +2736,16 @@ class SortView:
 
     def _on_matchmaking_selected(self, _event=None) -> None:
         if self._publishing:
-            current_method = get_matchmaking_method(
-                self.session.matchmaking_method
+            self.matchmaking_var.set(
+                matchmaking_label(self.session.matchmaking_method, self.language)
             )
-            self.matchmaking_var.set(current_method.label)
             return
         method_key = self._matchmaking_label_to_key.get(self.matchmaking_var.get())
         if method_key is None:
             return
         if not self.session.set_matchmaking_method(method_key):
             return
+        self._matchmaking_key = method_key
         self._render_pair(self.session.left, self.session.right)
         self._render_ranking()
 
@@ -2332,10 +2773,11 @@ class SortView:
                 },
             )
         except Exception as exc:
-            messagebox.showerror(
-                "Błąd zapisu",
-                f"Nie udało się zapisać wyboru:\n{exc}",
-                parent=self.root,
+            showwarning(
+                self.root,
+                tr("dialog.vote_save_title", self.language),
+                tr("dialog.vote_save_error", self.language, detail=exc),
+                self.language,
             )
             return
 
@@ -2351,7 +2793,12 @@ class SortView:
                 right_track.track_key: WARN,
             }
             self.last_vote_var.set(
-                f"Ostatnie porównanie: remis — {left_track.name} • {right_track.name}"
+                tr(
+                    "status.last_draw",
+                    self.language,
+                    left=left_track.name,
+                    right=right_track.name,
+                )
             )
         else:
             self._ranking_highlights = {
@@ -2359,12 +2806,16 @@ class SortView:
                 result.loser_key: LOSS,
             }
             self.last_vote_var.set(
-                f"Ostatni wybór: wygrywa {result.winner_name}  "
-                f"({format_elo(result.winner_rating_before)} → "
-                f"{format_elo(result.winner_rating_after)} ELO)"
-                f"  •  przegrywa {result.loser_name}  "
-                f"({format_elo(result.loser_rating_before)} → "
-                f"{format_elo(result.loser_rating_after)} ELO)"
+                tr(
+                    "status.last_vote",
+                    self.language,
+                    winner=result.winner_name,
+                    winner_before=format_elo(result.winner_rating_before),
+                    winner_after=format_elo(result.winner_rating_after),
+                    loser=result.loser_name,
+                    loser_before=format_elo(result.loser_rating_before),
+                    loser_after=format_elo(result.loser_rating_after),
+                )
             )
         self._render_pair(result.left, result.right)
         self._render_ranking()
@@ -2378,48 +2829,60 @@ class SortView:
         self.progress_var.set(percent)
         self.percent_var.set(f"{percent:.0f}%")
         self.progress_text_var.set(
-            f"Postęp: utwory z min. {min_games} grami: "
-            f"{progress.ready_count}/{progress.active_count} • "
-            f"min. gier: {progress.games_floor}"
+            tr(
+                "progress.summary",
+                self.language,
+                min_games=min_games,
+                ready=progress.ready_count,
+                active=progress.active_count,
+                floor=progress.games_floor,
+            )
         )
 
         if progress.active_count < 2:
             self.ready_text_var.set(
-                "Za mało utworów do porównania (potrzebne co najmniej 2)."
+                tr("progress.too_few", self.language)
             )
             self.ready_label.configure(fg=WARN)
         elif progress.ready:
             self.ready_text_var.set(
-                "✓ Gotowe do sortowania! Możesz porównywać dalej, "
-                "aby doprecyzować wyniki."
+                tr("progress.ready", self.language)
             )
             self.ready_label.configure(fg=ACCENT)
         else:
             self.ready_text_var.set(
-                "Zbieranie porównań — wybierz utwór, który bardziej Ci się podoba."
+                tr("progress.collecting", self.language)
             )
             self.ready_label.configure(fg=TEXT)
 
         self.stats_text_var.set(
-            f"Porównania: {progress.votes} • aktywne utwory: {progress.active_count}"
-            f" • pliki lokalne: {progress.local_count}"
+            tr(
+                "progress.stats",
+                self.language,
+                votes=progress.votes,
+                active=progress.active_count,
+                local=progress.local_count,
+            )
         )
         has_pair = self.session.left is not None and self.session.right is not None
         self.draw_button.configure(
             state="normal" if (not self._publishing and has_pair) else "disabled"
         )
         self.header_stats_var.set(
-            f"ID playlisty: {self.session.playlist_id} • "
-            f"{progress.active_count} aktywnych utworów • "
-            f"pliki lokalne: {progress.local_count} • "
-            f"{progress.votes} porównań"
+            tr(
+                "progress.header",
+                self.language,
+                playlist_id=self.session.playlist_id,
+                active=progress.active_count,
+                votes=progress.votes,
+            )
         )
         self._update_publish_button()
 
     def _on_close(self) -> None:
         if self._publishing:
             self._set_publish_status(
-                "Publikowanie w toku — poczekaj na zakończenie, zanim zamkniesz okno.",
+                tr("sort.busy_close", self.language),
                 WARN,
             )
             return
